@@ -45,6 +45,8 @@ export type StudioJob = {
   /** Click Schedule once a short is filled (only scheduled ones). */
   finish: boolean
   items?: StudioJobItem[]
+  /** autofill: the most drafts to fill this run (newest first); all when left out. */
+  limit?: number
 }
 
 export type StudioJobResult = YoutubeFillResult & { label: string; tabId?: number }
@@ -229,7 +231,9 @@ function fillable(fields: Record<string, unknown>) {
 async function autofillDrafts(job: StudioJob, state: StudioJobState, log: (line: string) => Promise<void>) {
   const tab = await openChannelTab(job.channel)
   const { shorts } = await freeDays(job, 0, log, tab)
-  const drafts = shorts.filter((short) => short.draft)
+  const allDrafts = shorts.filter((short) => short.draft)
+  const drafts = job.limit ? allDrafts.slice(0, job.limit) : allDrafts
+  if (drafts.length < allDrafts.length) await log(`Filling ${drafts.length} of ${allDrafts.length} drafts this run.`)
   const filled = shorts.filter((short) => !short.draft)
   if (!drafts.length) {
     await log(`${tab.name || job.channel} has no Shorts drafts.`)
@@ -268,5 +272,57 @@ async function autofillDrafts(job: StudioJob, state: StudioJobState, log: (line:
       state.results.push({ ok: false, label, message: errorText(error), warnings: [], filled: [], tabId })
     }
     await save(state)
+  }
+}
+
+/**
+ * For the MCP's youtube_fill_drafts: the popup's autofill, waited for. Its progress shows in the popup too.
+ * Each draft is filled from its most similar filled-in short and scheduled on the next day with no short.
+ */
+export async function fillDraftsForMcp(job: Pick<StudioJob, "channel" | "time" | "from" | "finish" | "limit">) {
+  if (running) throw new Error("A YouTube Studio job is already running (the popup's, or another tool's); wait for it to finish.")
+  if (!job.channel?.trim()) throw new Error("Name the channel (its @handle).")
+  if (job.time && !/^([01]?\d|2[0-3]):[0-5]\d$/.test(job.time)) throw new Error('time must be "HH:MM" (24-hour, in the channel\'s time zone).')
+  if (job.from && !/^\d{4}-\d{2}-\d{2}$/.test(job.from)) throw new Error('from must be "YYYY-MM-DD".')
+  running = true
+  const state: StudioJobState = {
+    kind: "autofill",
+    channel: job.channel,
+    status: "running",
+    startedAt: new Date().toISOString(),
+    log: [],
+    results: []
+  }
+  await save(state)
+  const keepAlive = setInterval(() => chrome.runtime.getPlatformInfo(), 20_000)
+  const log = async (line: string) => {
+    state.log.push(line)
+    await save(state)
+  }
+  try {
+    await autofillDrafts({ kind: "autofill", ...job, finish: job.finish === true }, state, log)
+    state.status = "done"
+  } catch (error) {
+    state.status = "failed"
+    state.log.push(errorText(error))
+  } finally {
+    clearInterval(keepAlive)
+    state.finishedAt = new Date().toISOString()
+    running = false
+    await save(state)
+  }
+  return {
+    channel: job.channel,
+    status: state.status,
+    log: state.log,
+    results: state.results.map(({ label, ok, message, warnings, filled, scheduled, tabId }) => ({
+      draft: label,
+      ok,
+      message,
+      ...(scheduled !== undefined ? { scheduled } : {}),
+      ...(scheduled ? {} : tabId ? { tabId } : {}),
+      filled,
+      warnings
+    }))
   }
 }

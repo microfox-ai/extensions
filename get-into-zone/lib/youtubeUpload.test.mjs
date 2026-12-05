@@ -4,7 +4,7 @@
 import assert from "node:assert/strict"
 import { describe, test } from "node:test"
 
-import { channelIdFromPage, parseYoutubeUploadInfo } from "./youtubeUpload.ts"
+import { channelIdFromPage, parseVideoEdit, parseYoutubeUploadInfo } from "./youtubeUpload.ts"
 
 describe("an @handle's channel page", () => {
   test("gives the channel id from its canonical link", () => {
@@ -103,5 +103,46 @@ describe("info.json for the steps after Details", () => {
     assert.match(errors[0], /only channel cards/)
     assert.match(errors[1], /needs a "message"/)
     assert.match(errors[2], /YouTube allows 30/)
+  })
+})
+
+describe("editing an uploaded video's details", () => {
+  test("keeps only the fields given, in a fixed order", () => {
+    const { info, fields, errors } = parseVideoEdit({ tags: ["anime", "#ost"], title: "Escanor · Lion's Pride" })
+    assert.deepEqual(errors, [])
+    assert.deepEqual(fields, ["title", "tags"])
+    assert.equal(info.title, "Escanor · Lion's Pride")
+    assert.deepEqual(info.tags, ["anime", "ost"])
+  })
+
+  test("takes info.json's other names for a field", () => {
+    const { fields, info } = parseVideoEdit({ aiContent: true, licence: "cc", playlist: "Seven Deadly Sins" })
+    assert.deepEqual(fields, ["playlists", "alteredContent", "license"])
+    assert.equal(info.alteredContent, true)
+    assert.equal(info.license, "creative-commons")
+    assert.deepEqual(info.playlists, ["Seven Deadly Sins"])
+  })
+
+  test("an empty description or tag list clears it", () => {
+    const { fields, info } = parseVideoEdit({ description: "", tags: [] })
+    assert.deepEqual(fields, ["description", "tags"])
+    assert.equal(info.description, "")
+    assert.deepEqual(info.tags, [])
+  })
+
+  test("points visibility, schedule and the upload-only steps to where they're changed", () => {
+    const { errors } = parseVideoEdit({ visibility: "public", scheduleAt: "2026-12-30T18:30", cards: [] })
+    assert.equal(errors.length, 3)
+    assert.match(errors[0], /youtube_set_visibility/)
+    assert.match(errors[1], /youtube_move_schedule/)
+    assert.match(errors[2], /upload/)
+  })
+
+  test("refuses bad values and an empty title, and warns about unknown keys", () => {
+    const { errors, warnings } = parseVideoEdit({ madeForKids: "maybe", title: " ", colour: "red", channel: "@x" })
+    assert.equal(errors.length, 2)
+    assert.match(errors.join(" "), /madeForKids/)
+    assert.match(errors.join(" "), /title can't be empty/)
+    assert.deepEqual(warnings, ['"colour" isn\'t a field Browse Hack changes; it was left out.'])
   })
 })

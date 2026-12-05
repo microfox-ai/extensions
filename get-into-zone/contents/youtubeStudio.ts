@@ -1,15 +1,17 @@
 import type { PlasmoCSConfig } from "plasmo"
 
+import { paceMs, type PaceStep } from "../lib/humanPace"
 import {
   channelMatches,
+  type EditableField,
   type YoutubeAbVariant,
   type YoutubeChannel,
   type YoutubeChannelCard,
   type YoutubeFillResult,
   type YoutubeUploadInfo
 } from "../lib/youtubeUpload"
-import { timeLike, timeMinutes } from "../lib/youtubeSchedule"
-import { studioDay, type StudioShort } from "../lib/youtubeShorts"
+import { readVisibility, studioDay, timeLike, timeMinutes } from "../lib/youtubeSchedule"
+import type { StudioShort } from "../lib/youtubeShorts"
 
 // YouTube Studio: lists the channels in the account menu, switches between
 // them, and fills the upload dialog from info.json: Details, Monetisation, Ad
@@ -46,6 +48,8 @@ type FillOpenMsg = {
   abThumbnailIds?: string[]
   finish?: boolean
 }
+/** Change an uploaded video's details on its page (this tab is on it), then Save. Its thumbnail comes first as a file. */
+type EditMsg = { type: "edit"; info: YoutubeUploadInfo; fields: EditableField[]; thumbnailId?: string }
 
 const CATEGORY_PREFIX = "CREATOR_VIDEO_CATEGORY_"
 const COMMENT_STATE = { on: "COMMENTS_ENABLEMENT_STATE_ON", off: "COMMENTS_ENABLEMENT_STATE_OFF" }
@@ -88,9 +92,19 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   if (msg?.action === "giz-ytstudio-details") {
     readDetails().then(
-      (fields) => sendResponse({ ok: true, fields }),
+      (fields) => sendResponse({ ok: true, fields, visibility: pageVisibility() }),
       (error) => sendResponse({ ok: false, error: errorText(error) })
     )
+    return true
+  }
+  if (msg?.action === "giz-ytstudio-visibility") {
+    changeVisibility(msg.change as VisibilityChange).then(sendResponse, (error) =>
+      sendResponse({ ok: false, error: errorText(error) })
+    )
+    return true
+  }
+  if (msg?.action === "giz-ytstudio-delete") {
+    deleteVideo().then(sendResponse, (error) => sendResponse({ ok: false, error: errorText(error) }))
     return true
   }
   if (msg?.action === "giz-ytstudio-switch") {
@@ -118,7 +132,14 @@ chrome.runtime.onConnect.addListener((port) => {
     return new File(bin.parts, bin.name, { type: bin.mime })
   }
 
-  port.onMessage.addListener((msg: FileStart | FileChunk | FillMsg | FillDraftMsg | FillOpenMsg) => {
+  port.onMessage.addListener((msg: FileStart | FileChunk | FillMsg | FillDraftMsg | FillOpenMsg | EditMsg) => {
+    if (msg.type === "edit") {
+      const thumbnail = take(msg.thumbnailId)
+      bins.clear()
+      const warnings = msg.thumbnailId && !thumbnail ? ["The thumbnail file didn't arrive in full, so it wasn't set."] : []
+      reply(editDetails(msg.info, msg.fields || [], thumbnail, warnings))
+      return
+    }
     if (msg.type === "fill-draft") {
       reply(
         openDraft(msg.draftId).then((opened) =>
@@ -329,8 +350,26 @@ async function switchChannel(wanted: string) {
 
 // --- Upload dialog ---
 
+/**
+ * Where the form being filled lives: the upload dialog, or, while a video that's up already is changed on its
+ * own page, that page (or its Visibility popup). The page's fields are the upload dialog's, so the same helpers fill both.
+ */
+let formRoot: (() => HTMLElement | null) | null = null
+
 function dialog(): HTMLElement | null {
-  return document.querySelector<HTMLElement>("ytcp-uploads-dialog")
+  return formRoot ? formRoot() : document.querySelector<HTMLElement>("ytcp-uploads-dialog")
+}
+
+/** On a monetised channel the fill pauses like a person (lib/humanPace.ts); Studio refuses a form filled at machine speed there. */
+let humanPace = false
+
+async function pace(step: PaceStep) {
+  if (humanPace) await sleep(paceMs(step))
+}
+
+/** The upload dialog's steps include Monetisation: the channel is in the Partner Programme. */
+function monetisedDialog(): boolean {
+  return /moneti[sz]ation/i.test(text(document.querySelector("ytcp-uploads-dialog ytcp-stepper")))
 }
 
 /** The "Select files" step; its file input itself is hidden. */
@@ -448,10 +487,37 @@ async function chooseCommentSort(testId: string): Promise<boolean> {
   return false
 }
 
-async function addTags(tags: string[]): Promise<number> {
+const tagChips = (bar: HTMLElement) => Array.from(bar.querySelectorAll<HTMLElement>("ytcp-chip, ytcp-chip-lit"))
+
+/** Removes every tag already there, with each chip's remove button (or the field's clear-all). False when some stay. */
+async function clearTags(bar: HTMLElement): Promise<boolean> {
+  const clearAll = Array.from(bar.querySelectorAll<HTMLElement>("#clear-button, ytcp-icon-button, yt-icon-button")).find(
+    (button) => !button.closest("ytcp-chip, ytcp-chip-lit") && /clear|delete all|remove all/i.test(button.getAttribute("aria-label") || button.id)
+  )
+  if (clearAll && tagChips(bar).length) {
+    press(clearAll)
+    await sleep(300)
+  }
+  for (let round = 0; round < 3 && tagChips(bar).length; round++) {
+    for (const chip of tagChips(bar)) {
+      const remove =
+        chip.querySelector<HTMLElement>("#delete-icon, #remove-icon, #delete-button, [aria-label^='Remove' i], [aria-label^='Delete' i]") ||
+        chip.shadowRoot?.querySelector<HTMLElement>("#delete-icon, #remove-icon, [aria-label^='Remove' i], [aria-label^='Delete' i]") ||
+        chip.querySelector<HTMLElement>("yt-icon, ytcp-icon-button")
+      remove?.click()
+      await sleep(80)
+    }
+    await sleep(200)
+  }
+  return tagChips(bar).length === 0
+}
+
+async function addTags(tags: string[], replace = false): Promise<number> {
   const bar = dialog()?.querySelector<HTMLElement>("#tags-container")
   const input = bar?.querySelector<HTMLInputElement>("input#text-input")
   if (!bar || !input) return 0
+  if (replace && !(await clearTags(bar))) return -1
+  if (!tags.length) return 0
   input.focus()
   input.value = tags.join(", ")
   input.dispatchEvent(new Event("input", { bubbles: true }))
@@ -708,8 +774,10 @@ async function setMonetization(info: YoutubeUploadInfo, filled: string[], warnin
     warnings.push("Studio's monetisation dialog didn't open; set it under Monetisation.")
     return
   }
+  await pace("monetization")
   if (choice.getAttribute("aria-checked") !== "true") choice.click()
   await sleep(200)
+  await pace("monetization")
   const done = choice.closest("ytcp-video-monetization-edit-dialog")?.querySelector<HTMLElement>("ytcp-button#save-button")
   if (choice.getAttribute("aria-checked") !== "true" || !done) {
     warnings.push(`Couldn't turn monetisation ${on ? "on" : "off"}; set it under Monetisation.`)
@@ -731,12 +799,21 @@ async function answerAdSuitability(info: YoutubeUploadInfo, filled: string[], wa
   // A draft opened again shows its rating instead of the questions.
   if (!shown(none) || !shown(submit())) return
   if (info.adSuitability === null) warnings.push('adSuitability isn\'t in info.json; answered None of the above (set "skip" to answer it yourself).')
+  if (humanPace) {
+    // Read the questions as a person would: down to None of the above, then a pause.
+    none.scrollIntoView({ block: "center", behavior: "smooth" })
+    await pace("adRead")
+  }
   if (!(await setCheckbox(none, true))) {
     warnings.push("Couldn't tick None of the above under Ad suitability.")
     return
   }
   // Studio works out its overall rating ("Safe for ads") first; a Submit pressed before that is ignored.
   await sleep(2500)
+  if (humanPace) {
+    submit()?.scrollIntoView({ block: "center", behavior: "smooth" })
+    await pace("adSubmit")
+  }
   for (let attempt = 0; attempt < 2 && enabled(submit()); attempt++) {
     const button = await waitFor(() => (enabled(submit()) ? submit() : null), 5000)
     if (!button) break
@@ -1181,7 +1258,9 @@ async function setVisibility(info: YoutubeUploadInfo, filled: string[], warnings
     await waitFor(() => shown(dialog()?.querySelector("#datepicker-trigger")) || null, 5000)
   }
   if (!info.scheduleAt) return
+  await pace("schedule")
   const dateProblem = await setScheduleDate(info.scheduleAt.date)
+  await pace("schedule")
   const timeProblem = await setScheduleTime(info.scheduleAt.time)
   if (!dateProblem && !timeProblem) filled.push(`Schedule: ${info.scheduleAt.date} ${info.scheduleAt.time} (Studio's time zone)`)
   else {
@@ -1198,6 +1277,192 @@ async function setVisibility(info: YoutubeUploadInfo, filled: string[], warnings
   }
 }
 
+// --- A video that's up already, on its own page (studio.youtube.com/video/<id>/edit) ---
+// Its fields are the upload dialog's Details; Visibility is a popup (the same component as the dialog's
+// Visibility step) closed with Done; nothing sticks until the page's Save.
+
+type VisibilityChange = {
+  visibility: "private" | "unlisted" | "public" | "scheduled"
+  /** For scheduled: YYYY-MM-DD and HH:MM (Studio's time zone). Without a time a scheduled video keeps its own. */
+  date?: string
+  time?: string
+}
+
+const DRAFT_PAGE = "This video's page has no Visibility: it's probably a draft. Fill drafts with youtube_fill_drafts (or the popup)."
+
+function visibilityField(): HTMLElement | null {
+  return firstShown<HTMLElement>("ytcp-video-details-section ytcp-video-metadata-visibility")
+}
+
+/** What the page says under Visibility, read into its state and schedule. */
+function pageVisibility() {
+  const field = visibilityField()
+  const shownText = text(field?.querySelector("#content") || field?.querySelector("#visibility-text"))
+  return { text: shownText, ...readVisibility(shownText) }
+}
+
+function pageErrors(): string[] {
+  const near = shownIn<HTMLElement>("ytcp-video-details-section .error-short, ytcp-video-details-section #error-message")
+  const toasts = shownIn<HTMLElement>("tp-yt-paper-toast, ytcp-toast, ytcp-app-snackbar")
+  return [...new Set([...near, ...toasts].map(text).filter((said) => said && !/saved|changes saved/i.test(said)))]
+}
+
+/** Clicks the page's Save and waits for Studio to take it. Unchanged when there was nothing to save. */
+async function savePage(): Promise<{ saved: boolean; problem?: string }> {
+  const save = () => document.querySelector<HTMLElement>("ytcp-video-details-section ytcp-button#save")
+  const button = await waitFor(() => (enabled(save()) ? save() : null), 4000)
+  if (!button) return { saved: false }
+  press(button)
+  if (await waitFor(() => !enabled(save()), 30_000)) return { saved: true }
+  const errors = pageErrors()
+  return { saved: false, problem: `Studio didn't save the changes${errors.length ? ` (${errors.join(" ")})` : ""}; the tab is left open to check.` }
+}
+
+/** The Visibility popup's dialog, opened from the page's Visibility field. */
+async function openVisibilityPopup(): Promise<HTMLElement | null> {
+  const field = visibilityField()
+  const opener = field?.querySelector<HTMLElement>("#select-button")
+  if (!opener) return null
+  press(opener)
+  const select = await waitFor(() => firstShown<HTMLElement>("ytcp-video-visibility-edit-popup ytcp-video-visibility-select"), 5000)
+  return select ? select.closest<HTMLElement>("tp-yt-paper-dialog") || select : null
+}
+
+function closeWithEscape(target: Element) {
+  target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true, composed: true }))
+}
+
+/** Sets the video's visibility (and schedule) in its Visibility popup, then saves the page. */
+async function changeVisibility(change: VisibilityChange) {
+  const field = await waitFor(visibilityField, 20_000)
+  if (!field) return { ok: false, error: DRAFT_PAGE }
+  const before = pageVisibility()
+  if (before.visibility === "draft") return { ok: false, error: DRAFT_PAGE, before }
+  if (change.visibility === "scheduled") {
+    if (!change.date) return { ok: false, error: "A schedule needs its day (YYYY-MM-DD).", before }
+    if (!change.time && before.visibility !== "scheduled") {
+      return { ok: false, error: `This video is ${before.visibility || before.text || "not scheduled"}, so give the time as well.`, before }
+    }
+  }
+  const popup = await openVisibilityPopup()
+  if (!popup) return { ok: false, error: "Studio's Visibility popup didn't open.", before }
+  const warnings: string[] = []
+  formRoot = () => popup
+  try {
+    if (change.visibility === "scheduled") {
+      if (!shown(popup.querySelector("#datepicker-trigger"))) {
+        press(popup.querySelector<HTMLElement>("#second-container-expand-button") || popup.querySelector<HTMLElement>("#second-container")!)
+        await waitFor(() => shown(popup.querySelector("#datepicker-trigger")) || null, 5000)
+      }
+      const dateProblem = await setScheduleDate(change.date!)
+      const timeProblem = change.time ? await setScheduleTime(change.time) : null
+      if (dateProblem || timeProblem) {
+        closeWithEscape(popup)
+        const problems = [dateProblem && `date: ${dateProblem}`, timeProblem && `time: ${timeProblem}`].filter(Boolean)
+        return { ok: false, error: `Couldn't set the schedule (${problems.join("; ")}). Nothing was saved.`, before }
+      }
+    } else {
+      const name = change.visibility.toUpperCase()
+      if (!radio(name)) {
+        // A scheduled video opens on Schedule; its first section (the radios) opens with its own button.
+        press(popup.querySelector<HTMLElement>("#first-container-expand-button") || popup.querySelector<HTMLElement>("#first-container")!)
+        await waitFor(() => radio(name), 3000)
+      }
+      if (!chooseRadio(name)) {
+        closeWithEscape(popup)
+        return { ok: false, error: `Couldn't choose ${change.visibility} in Studio's Visibility popup. Nothing was saved.`, before }
+      }
+    }
+    await sleep(300)
+    const done = popup.querySelector<HTMLElement>("ytcp-button#save-button")
+    if (!enabled(done)) {
+      closeWithEscape(popup)
+      return { ok: false, error: "The Visibility popup's Done button is off. Nothing was saved.", before }
+    }
+    press(done)
+    if (!(await waitFor(() => !shown(popup.querySelector("ytcp-video-visibility-select")), 8000))) {
+      const errors = shownIn<HTMLElement>(".error-short, #error-message, .error", popup).map(text).filter(Boolean)
+      closeWithEscape(popup)
+      return { ok: false, error: `Studio kept the Visibility popup open${errors.length ? ` (${errors.join(" ")})` : ""}. Nothing was saved.`, before }
+    }
+  } finally {
+    formRoot = null
+  }
+  const { saved, problem } = await savePage()
+  if (problem) return { ok: false, error: problem, before, warnings }
+  await sleep(500)
+  const after = pageVisibility()
+  const asked = change.visibility === "scheduled" ? `scheduled for ${change.date}${change.time ? ` ${change.time}` : ""}` : change.visibility
+  if (after.visibility && after.visibility !== change.visibility) warnings.push(`Studio now shows "${after.text}", not ${asked}.`)
+  else if (change.visibility === "scheduled" && after.date && after.date !== change.date) warnings.push(`Studio now shows "${after.text}"; check the day.`)
+  return { ok: true, saved, message: saved ? `Saved: ${asked}.` : `Nothing to save: it was already ${asked}.`, before, after, warnings }
+}
+
+/** Changes the given fields (and thumbnail) on the video's page, then saves it. */
+async function editDetails(info: YoutubeUploadInfo, fields: EditableField[], thumbnail: File | null, warnings: string[]): Promise<YoutubeFillResult> {
+  const filled: string[] = []
+  const editor = await waitFor(() => firstShown<HTMLElement>("ytcp-video-details-section ytcp-video-metadata-editor"), 20_000)
+  if (!editor) return { ok: false, message: "The video's Studio page didn't load.", warnings, filled }
+  if (pageVisibility().visibility === "draft") return { ok: false, message: DRAFT_PAGE, warnings, filled }
+  humanPace = false
+  thumbnailStarts.length = 0
+  formRoot = () => document.querySelector<HTMLElement>("ytcp-video-details-section")
+  try {
+    const titleBox = firstShown<HTMLElement>("#title-textarea #textbox", editor)
+    if (!titleBox) return { ok: false, message: "The video's page has no title box.", warnings, filled }
+    const want = new Set<string>([...fields, ...(thumbnail ? ["thumbnail"] : [])])
+    await fillDetails(titleBox, info, thumbnail, (field) => want.has(field), true, filled, warnings)
+    await waitForThumbnails(warnings)
+  } finally {
+    formRoot = null
+  }
+  const { saved, problem } = await savePage()
+  if (problem) return { ok: false, message: problem, warnings, filled }
+  return {
+    ok: true,
+    message: saved ? "Saved." : "Nothing to save: the page already had these values.",
+    warnings,
+    filled
+  }
+}
+
+/** Deletes the video on this page forever: its options menu → Delete → tick "I understand" → Delete forever. */
+async function deleteVideo() {
+  const menu = await waitFor(() => firstShown<HTMLElement>("ytcp-video-details-section #overflow-menu-button, #overflow-menu-button"), 20_000)
+  if (!menu) return { ok: false, error: "The video's page has no options menu, so nothing was deleted." }
+  const title = text(firstShown("ytcp-video-details-section #title-textarea #textbox"))
+  press(menu)
+  const item = await waitFor(() => firstShown<HTMLElement>('tp-yt-paper-item[test-id="VIDEO_DELETE"]'), 5000)
+  if (!item) {
+    closeWithEscape(document.activeElement || document.body)
+    return { ok: false, error: "There's no Delete in the video's options menu, so nothing was deleted." }
+  }
+  item.click()
+  const box = await waitFor(() => firstShown<HTMLElement>("ytcp-video-delete-dialog #confirm-checkbox"), 8000)
+  const cancel = () => {
+    const button = firstShown<HTMLElement>("ytcp-video-delete-dialog #cancel-button")
+    if (button) press(button)
+  }
+  if (!box) return { ok: false, error: "Studio's delete dialog didn't open, so nothing was deleted." }
+  if (!(await setCheckbox(box, true))) {
+    cancel()
+    return { ok: false, error: "Couldn't tick \"I understand\" in the delete dialog, so nothing was deleted." }
+  }
+  const confirm = await waitFor(() => {
+    const button = firstShown<HTMLElement>("ytcp-video-delete-dialog #confirm-button")
+    return enabled(button) ? button : null
+  }, 5000)
+  if (!confirm) {
+    cancel()
+    return { ok: false, error: "Delete forever stayed off, so nothing was deleted." }
+  }
+  press(confirm)
+  if (!(await waitFor(() => !firstShown("ytcp-video-delete-dialog #confirm-button"), 30_000))) {
+    return { ok: false, error: "Studio didn't finish deleting; check the tab." }
+  }
+  return { ok: true, title }
+}
+
 // --- Shorts: the channel's list, a filled-in short's details, and its drafts ---
 
 function rowVideoId(row: Element): string {
@@ -1208,13 +1473,20 @@ function rowVideoId(row: Element): string {
 function readRow(row: HTMLElement): StudioShort {
   const visibility = text(row.querySelector(".tablecell-visibility"))
   const editDraft = shownIn<HTMLElement>("ytcp-button, button", row).some((button) => /edit draft/i.test(text(button)))
-  return {
+  const short: StudioShort = {
     videoId: rowVideoId(row),
     title: text(row.querySelector("a#video-title") || row.querySelector("#video-title")),
     visibility,
     date: studioDay(text(row.querySelector(".tablecell-date"))),
     draft: editDraft || /^draft/i.test(visibility)
   }
+  // The columns Studio shows for this list (a channel outside the Partner Programme has no revenue).
+  const columns = { views: "views", comments: "comments", likes: "likes", revenue: "revenue", notices: "restrictions" } as const
+  for (const [key, cell] of Object.entries(columns)) {
+    const value = text(row.querySelector(`.tablecell-${cell}`))
+    if (value) short[key as keyof typeof columns] = value
+  }
+  return short
 }
 
 const listRows = () => shownIn<HTMLElement>("ytcp-video-row")
@@ -1422,6 +1694,153 @@ async function fillOpenDialog(
   return fillForm(titleBox, info, thumbnail, abThumbnails, finish, filled, warnings)
 }
 
+/**
+ * Fills the Details fields: the upload dialog's, or (editing) a video's own page. `want` says which fields to touch
+ * (an upload wants them all, an edit only those given); a field left null or empty in info is never touched.
+ * With `replaceTags`, tags given replace the old ones (an upload has none to replace).
+ */
+async function fillDetails(
+  titleBox: HTMLElement,
+  info: YoutubeUploadInfo,
+  thumbnail: File | null,
+  want: (field: EditableField | "thumbnail") => boolean,
+  replaceTags: boolean,
+  filled: string[],
+  warnings: string[]
+) {
+  if (want("title")) {
+    if (setEditable(titleBox, info.title)) filled.push("Title")
+    else warnings.push("The title didn't stick; check it.")
+  }
+
+  if (want("description") && info.description !== null) {
+    await pace("field")
+    const box = firstShown<HTMLElement>("#description-textarea #textbox", dialog() || document)
+    if (box && setEditable(box, info.description)) filled.push("Description")
+    else warnings.push("The description didn't stick; check it.")
+  }
+
+  let thumbnailProblem: string | null = null
+  if (thumbnail && want("thumbnail")) {
+    await pace("field")
+    thumbnailProblem = await setThumbnail(thumbnail)
+    if (!thumbnailProblem) filled.push(`Thumbnail: ${thumbnail.name}`)
+  }
+
+  if (want("playlists") && info.playlists.length) {
+    await pace("field")
+    await choosePlaylists(info.playlists, filled, warnings)
+  }
+
+  if (want("madeForKids")) {
+    await pace("field")
+    if (chooseRadio(info.madeForKids ? "VIDEO_MADE_FOR_KIDS_MFK" : "VIDEO_MADE_FOR_KIDS_NOT_MFK")) {
+      filled.push(`Made for Kids: ${info.madeForKids ? "yes" : "no"}`)
+    } else warnings.push("Couldn't answer Made for Kids.")
+  }
+  if (want("ageRestricted") && info.ageRestricted !== null) {
+    if (chooseRadio(info.ageRestricted ? "VIDEO_AGE_RESTRICTION_SELF" : "VIDEO_AGE_RESTRICTION_NONE")) {
+      filled.push(`Age restriction: ${info.ageRestricted ? "18+" : "none"}`)
+    } else warnings.push("Couldn't set the age restriction.")
+  }
+
+  // Everything below lives under Show more.
+  const advanced = () => dialog()?.querySelector("ytcp-video-metadata-editor-advanced")
+  if (!shown(advanced())) {
+    await pace("field")
+    dialog()?.querySelector<HTMLElement>("#toggle-button")?.click()
+    await waitFor(() => shown(advanced()) || null, 3000)
+  }
+
+  const yesNo = (value: boolean) => (value ? "yes" : "no")
+  if (want("paidPromotion") && info.paidPromotion !== null) {
+    await pace("field")
+    if (chooseRadio(info.paidPromotion ? "VIDEO_PAID_PRODUCT_PLACEMENT_NOTIFY" : "VIDEO_PAID_PRODUCT_PLACEMENT_NO")) {
+      filled.push(`Paid promotion: ${yesNo(info.paidPromotion)}`)
+    } else warnings.push("Couldn't answer Paid promotion.")
+  }
+  if (want("alteredContent") && info.alteredContent !== null) {
+    await pace("field")
+    if (chooseRadio(info.alteredContent ? "VIDEO_HAS_ALTERED_CONTENT_YES" : "VIDEO_HAS_ALTERED_CONTENT_NO")) {
+      filled.push(`AI use (altered or synthetic content): ${yesNo(info.alteredContent)}`)
+    } else warnings.push("Couldn't answer AI use.")
+  }
+
+  const flags: [EditableField | "notifySubscribers", boolean | null, string, () => HTMLElement | null][] = [
+    ["automaticChapters", info.automaticChapters, "Automatic chapters", () => advancedCheckbox(/chapter/i)],
+    ["featuredPlaces", info.featuredPlaces, "Automatic places", () =>
+      dialog()?.querySelector<HTMLElement>("#has-autoplaces-mentioned-checkbox") ?? advancedCheckbox(/places/i)],
+    ["automaticConcepts", info.automaticConcepts, "Automatic concepts", () => advancedCheckbox(/concept/i)],
+    ["allowEmbedding", info.allowEmbedding, "Allow embedding", () =>
+      dialog()?.querySelector<HTMLElement>("#allow-embed ytcp-checkbox-lit") ?? advancedCheckbox(/embed/i)],
+    ["notifySubscribers", info.notifySubscribers, "Notify subscribers", () =>
+      dialog()?.querySelector<HTMLElement>("#notify-subscribers") ?? advancedCheckbox(/subscri/i)],
+    ["showLikes", info.showLikes, "Show likes", () =>
+      dialog()?.querySelector<HTMLElement>(".allow-ratings ytcp-checkbox-lit") ?? advancedCheckbox(/like/i)]
+  ]
+  for (const [field, value, label, find] of flags) {
+    if (value === null || (field !== "notifySubscribers" && !want(field))) continue
+    await pace("field")
+    if (await setCheckbox(find(), value)) filled.push(`${label}: ${value ? "on" : "off"}`)
+    else warnings.push(`Couldn't set ${label}.`)
+  }
+
+  if (want("tags") && info.tags && (info.tags.length || replaceTags)) {
+    await pace("field")
+    const count = await addTags(info.tags, replaceTags)
+    if (count < 0) warnings.push("Couldn't remove the tags already there, so the tags weren't changed; check Tags.")
+    else if (!info.tags.length) filled.push("Tags: cleared")
+    else if (count >= info.tags.length) filled.push(`Tags: ${info.tags.length}`)
+    else warnings.push(`Only ${count} of ${info.tags.length} tags went in; check Tags.`)
+  }
+  if (want("language") && info.language) {
+    await pace("field")
+    if (await chooseLanguage(info.language)) filled.push(`Language: ${info.language}`)
+    else warnings.push(`Studio has no video language "${info.language}".`)
+  }
+  if (want("license") && info.license) {
+    await pace("field")
+    const select = dialog()?.querySelector("ytcp-form-select#license") ?? null
+    if (await chooseFromDropdown(select, { testId: LICENSE[info.license] })) filled.push(`Licence: ${info.license}`)
+    else warnings.push("Couldn't set the licence.")
+  }
+  if (want("shortsRemixing") && info.shortsRemixing) {
+    if (chooseRadio(REMIXING[info.shortsRemixing])) filled.push(`Shorts remixing: ${info.shortsRemixing}`)
+    else warnings.push("Couldn't set Shorts remixing.")
+  }
+  if (want("category") && info.category) {
+    await pace("field")
+    const select = dialog()?.querySelector("ytcp-form-select#category") ?? null
+    if (await chooseFromDropdown(select, { testId: CATEGORY_PREFIX + info.category })) {
+      filled.push(`Category: ${text(select).replace(/^category\s*/i, "") || info.category}`)
+    } else warnings.push(`Couldn't set the category ${info.category}.`)
+  }
+  const selects: [EditableField, string | null, string, string, Record<string, string>][] = [
+    ["comments", info.comments, "Comments", "enablement-state-select", COMMENT_STATE],
+    ["commentModeration", info.commentModeration, "Comment moderation", "moderation-type-select", COMMENT_MODERATION],
+    ["whoCanComment", info.whoCanComment, "Who can comment", "allowed-commenter-mode-select", WHO_CAN_COMMENT]
+  ]
+  for (const [field, value, label, id, ids] of selects) {
+    if (!value || !want(field)) continue
+    await pace("field")
+    const select = dialog()?.querySelector(`ytcp-select#${id}`) ?? null
+    if (shown(select) && (await chooseFromDropdown(select, { testId: ids[value] }))) filled.push(`${label}: ${value}`)
+    else warnings.push(`Couldn't set ${label} (comments may be off).`)
+  }
+  if (want("commentSort") && info.commentSort) {
+    await pace("field")
+    if (await chooseCommentSort(COMMENT_SORT[info.commentSort])) filled.push(`Comment sort: ${info.commentSort}`)
+    else warnings.push("Couldn't set Sort by for comments.")
+  }
+
+  if (thumbnail && thumbnailProblem) {
+    // One more try once the video's upload is under way.
+    thumbnailProblem = await setThumbnail(thumbnail)
+    if (thumbnailProblem) warnings.push(`${thumbnailProblem} Add it by hand under Thumbnail → Upload file.`)
+    else filled.push(`Thumbnail: ${thumbnail.name} (second try)`)
+  }
+}
+
 /** Fills the upload dialog from its Details step on: a new upload's, or a draft's. */
 async function fillForm(
   titleBox: HTMLElement,
@@ -1434,113 +1853,10 @@ async function fillForm(
 ): Promise<YoutubeFillResult> {
   thumbnailStarts.length = 0
   await sleep(800)
+  humanPace = monetisedDialog()
+  if (humanPace) filled.push("Pace: slow, like a person (the channel is monetised)")
 
-  if (setEditable(titleBox, info.title)) filled.push("Title")
-  else warnings.push("The title didn't stick; check it.")
-
-  if (info.description !== null) {
-    const box = firstShown<HTMLElement>("ytcp-uploads-dialog #description-textarea #textbox")
-    if (box && setEditable(box, info.description)) filled.push("Description")
-    else warnings.push("The description didn't stick; check it.")
-  }
-
-  let thumbnailProblem = thumbnail ? await setThumbnail(thumbnail) : null
-  if (thumbnail && !thumbnailProblem) filled.push(`Thumbnail: ${thumbnail.name}`)
-
-  if (info.playlists.length) await choosePlaylists(info.playlists, filled, warnings)
-
-  if (chooseRadio(info.madeForKids ? "VIDEO_MADE_FOR_KIDS_MFK" : "VIDEO_MADE_FOR_KIDS_NOT_MFK")) {
-    filled.push(`Made for Kids: ${info.madeForKids ? "yes" : "no"}`)
-  } else warnings.push("Couldn't answer Made for Kids.")
-  if (info.ageRestricted !== null) {
-    if (chooseRadio(info.ageRestricted ? "VIDEO_AGE_RESTRICTION_SELF" : "VIDEO_AGE_RESTRICTION_NONE")) {
-      filled.push(`Age restriction: ${info.ageRestricted ? "18+" : "none"}`)
-    } else warnings.push("Couldn't set the age restriction.")
-  }
-
-  // Everything below lives under Show more.
-  const advanced = () => dialog()?.querySelector("ytcp-video-metadata-editor-advanced")
-  if (!shown(advanced())) {
-    dialog()?.querySelector<HTMLElement>("#toggle-button")?.click()
-    await waitFor(() => shown(advanced()) || null, 3000)
-  }
-
-  const yesNo = (value: boolean) => (value ? "yes" : "no")
-  if (info.paidPromotion !== null) {
-    if (chooseRadio(info.paidPromotion ? "VIDEO_PAID_PRODUCT_PLACEMENT_NOTIFY" : "VIDEO_PAID_PRODUCT_PLACEMENT_NO")) {
-      filled.push(`Paid promotion: ${yesNo(info.paidPromotion)}`)
-    } else warnings.push("Couldn't answer Paid promotion.")
-  }
-  if (info.alteredContent !== null) {
-    if (chooseRadio(info.alteredContent ? "VIDEO_HAS_ALTERED_CONTENT_YES" : "VIDEO_HAS_ALTERED_CONTENT_NO")) {
-      filled.push(`AI use (altered or synthetic content): ${yesNo(info.alteredContent)}`)
-    } else warnings.push("Couldn't answer AI use.")
-  }
-
-  const flags: [boolean | null, string, () => HTMLElement | null][] = [
-    [info.automaticChapters, "Automatic chapters", () => advancedCheckbox(/chapter/i)],
-    [info.featuredPlaces, "Automatic places", () =>
-      dialog()?.querySelector<HTMLElement>("#has-autoplaces-mentioned-checkbox") ?? advancedCheckbox(/places/i)],
-    [info.automaticConcepts, "Automatic concepts", () => advancedCheckbox(/concept/i)],
-    [info.allowEmbedding, "Allow embedding", () =>
-      dialog()?.querySelector<HTMLElement>("#allow-embed ytcp-checkbox-lit") ?? advancedCheckbox(/embed/i)],
-    [info.notifySubscribers, "Notify subscribers", () =>
-      dialog()?.querySelector<HTMLElement>("#notify-subscribers") ?? advancedCheckbox(/subscri/i)],
-    [info.showLikes, "Show likes", () =>
-      dialog()?.querySelector<HTMLElement>(".allow-ratings ytcp-checkbox-lit") ?? advancedCheckbox(/like/i)]
-  ]
-  for (const [want, label, find] of flags) {
-    if (want === null) continue
-    if (await setCheckbox(find(), want)) filled.push(`${label}: ${want ? "on" : "off"}`)
-    else warnings.push(`Couldn't set ${label}.`)
-  }
-
-  if (info.tags?.length) {
-    const count = await addTags(info.tags)
-    if (count >= info.tags.length) filled.push(`Tags: ${info.tags.length}`)
-    else warnings.push(`Only ${count} of ${info.tags.length} tags went in; check Tags.`)
-  }
-  if (info.language) {
-    if (await chooseLanguage(info.language)) filled.push(`Language: ${info.language}`)
-    else warnings.push(`Studio has no video language "${info.language}".`)
-  }
-  if (info.license) {
-    const select = dialog()?.querySelector("ytcp-form-select#license") ?? null
-    if (await chooseFromDropdown(select, { testId: LICENSE[info.license] })) filled.push(`Licence: ${info.license}`)
-    else warnings.push("Couldn't set the licence.")
-  }
-  if (info.shortsRemixing) {
-    if (chooseRadio(REMIXING[info.shortsRemixing])) filled.push(`Shorts remixing: ${info.shortsRemixing}`)
-    else warnings.push("Couldn't set Shorts remixing.")
-  }
-  if (info.category) {
-    const select = dialog()?.querySelector("ytcp-form-select#category") ?? null
-    if (await chooseFromDropdown(select, { testId: CATEGORY_PREFIX + info.category })) {
-      filled.push(`Category: ${text(select).replace(/^category\s*/i, "") || info.category}`)
-    } else warnings.push(`Couldn't set the category ${info.category}.`)
-  }
-  const selects: [string | null, string, string, Record<string, string>][] = [
-    [info.comments, "Comments", "enablement-state-select", COMMENT_STATE],
-    [info.commentModeration, "Comment moderation", "moderation-type-select", COMMENT_MODERATION],
-    [info.whoCanComment, "Who can comment", "allowed-commenter-mode-select", WHO_CAN_COMMENT]
-  ]
-  for (const [value, label, id, ids] of selects) {
-    if (!value) continue
-    const select = dialog()?.querySelector(`ytcp-select#${id}`) ?? null
-    if (shown(select) && (await chooseFromDropdown(select, { testId: ids[value] }))) filled.push(`${label}: ${value}`)
-    else warnings.push(`Couldn't set ${label} (comments may be off).`)
-  }
-  if (info.commentSort) {
-    if (await chooseCommentSort(COMMENT_SORT[info.commentSort])) filled.push(`Comment sort: ${info.commentSort}`)
-    else warnings.push("Couldn't set Sort by for comments.")
-  }
-
-  if (thumbnail && thumbnailProblem) {
-    // One more try once the video's upload is under way.
-    thumbnailProblem = await setThumbnail(thumbnail)
-    if (thumbnailProblem) warnings.push(`${thumbnailProblem} Add it by hand under Thumbnail → Upload file.`)
-    else filled.push(`Thumbnail: ${thumbnail.name} (second try)`)
-  }
+  await fillDetails(titleBox, info, thumbnail, () => true, false, filled, warnings)
   if (info.abTest) await setAbTest(info.abTest, abThumbnails, filled, warnings)
   // Never leave Details while a thumbnail is still going up.
   await waitForThumbnails(warnings)
@@ -1550,6 +1866,10 @@ async function fillForm(
   const seen = new Set<Step>()
   while (step && step !== "visibility" && !seen.has(step)) {
     seen.add(step)
+    if (step === "monetization" && !humanPace) {
+      humanPace = true
+      filled.push("Pace: slow, like a person (the channel is monetised)")
+    }
     if (step === "monetization") await setMonetization(info, filled, warnings)
     if (step === "ad-suitability") await answerAdSuitability(info, filled, warnings)
     if (step === "video-elements") {
@@ -1557,6 +1877,7 @@ async function fillForm(
       if (info.cards.length) await addCards(info.cards, filled, warnings)
     }
     const from: Step = step
+    await pace("step")
     step = await nextStep()
     if (!step) {
       const errors = dialogErrors()
@@ -1576,6 +1897,7 @@ async function fillForm(
   if (progress) filled.push(`Upload: ${progress}`)
   const videoUrl = link?.href
   if (finish && step === "visibility") {
+    await pace("step")
     const problem = await scheduleIt(info, warnings)
     if (!problem) {
       return { ok: true, message: `Scheduled for ${info.scheduleAt?.date} ${info.scheduleAt?.time}.`, warnings, filled, videoUrl, scheduled: true }

@@ -458,3 +458,74 @@ export function parseYoutubeUploadInfo(raw: unknown): {
   }
   return { info, errors, warnings }
 }
+
+// --- Editing a video that's up already (the MCP's youtube_update_details) ---
+
+/** The info.json fields an uploaded video's Studio page can change, in the order they're filled. */
+export const EDITABLE_FIELDS = [
+  "title", "description", "playlists", "madeForKids", "ageRestricted", "paidPromotion", "alteredContent",
+  "automaticChapters", "featuredPlaces", "automaticConcepts", "tags", "language", "license", "allowEmbedding",
+  "shortsRemixing", "category", "comments", "commentModeration", "whoCanComment", "commentSort", "showLikes"
+] as const
+export type EditableField = (typeof EDITABLE_FIELDS)[number]
+
+const EDIT_ALIASES: Record<string, EditableField> = {
+  playlist: "playlists",
+  ageRestriction: "ageRestricted",
+  aiContent: "alteredContent",
+  automaticPlaces: "featuredPlaces",
+  licence: "license"
+}
+
+/** Fields an uploaded video's page doesn't change, and what does. */
+const EDIT_ELSEWHERE: Record<string, string> = {
+  visibility: "use youtube_set_visibility",
+  scheduleAt: "use youtube_move_schedule (or youtube_set_visibility)",
+  premiere: "use youtube_set_visibility",
+  thumbnail: "pass the thumbnail argument, or use youtube_set_thumbnail",
+  video: "a video can't be replaced; upload a new one",
+  monetization: "it's set in the upload form only",
+  monetisation: "it's set in the upload form only",
+  adSuitability: "it's set in the upload form only",
+  endScreen: "it's set in the upload form only",
+  cards: "they're set in the upload form only",
+  abTest: "it's set in the upload form only",
+  notifySubscribers: "it's set in the upload form only"
+}
+
+/**
+ * The fields to change on an uploaded video's page: only those given, checked by info.json's own rules.
+ * An empty description or tag list clears it. `channel` is ignored (the tool takes it apart).
+ */
+export function parseVideoEdit(raw: unknown): {
+  info: YoutubeUploadInfo
+  fields: EditableField[]
+  errors: string[]
+  warnings: string[]
+} {
+  const errors: string[] = []
+  const warnings: string[] = []
+  const obj = asRecord(raw) || {}
+  if (!asRecord(raw)) errors.push("The fields to change must be a JSON object.")
+  const given = new Set<EditableField>()
+  const picked: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(obj)) {
+    const field =
+      EDITABLE_FIELDS.find((name) => fold(name) === fold(key)) ||
+      Object.entries(EDIT_ALIASES).find(([alias]) => fold(alias) === fold(key))?.[1]
+    const elsewhere = Object.entries(EDIT_ELSEWHERE).find(([name]) => fold(name) === fold(key))?.[1]
+    if (field) {
+      given.add(field)
+      picked[key] = value
+    } else if (elsewhere) errors.push(`${key} can't be changed here: ${elsewhere}.`)
+    else if (fold(key) !== "channel") warnings.push(`"${key}" isn't a field Browse Hack changes; it was left out.`)
+  }
+  const fields = EDITABLE_FIELDS.filter((name) => given.has(name))
+  const title = typeof picked.title === "string" ? picked.title : undefined
+  const parsed = parseYoutubeUploadInfo({ ...picked, channel: "edit", title: title?.trim() || "edit" })
+  errors.push(...parsed.errors)
+  if (given.has("title") && !title?.trim()) errors.push("title can't be empty.")
+  const info = parsed.info
+  if (given.has("description") && info.description === null) info.description = ""
+  return { info, fields, errors, warnings }
+}

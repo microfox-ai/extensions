@@ -7,6 +7,19 @@ last release; see `.github/workflows/release-browse-hack-mcp.yml`). They show
 on Browse Hack's page on MediaMake and in `get_status` / `update_browse_hack`
 after an update.
 
+## 0.22.0
+
+- Tools for videos already on a channel, with Browse Hack 0.26.0, so an agent can manage a channel's schedule itself:
+  - `youtube_list_content` lists the channel's Shorts, Videos or Live: each one's id, title, visibility, date, draft, views, comments, likes, revenue and notices, filtered by `status` (scheduled, drafts, public, private, unlisted), with the next empty days when `emptyDays` is given.
+  - `youtube_get_details` reads one video's details as `info.json` fields, with its visibility and schedule.
+  - `youtube_set_visibility` makes a video private, unlisted, public or scheduled (`scheduleAt`), and `youtube_move_schedule` moves a scheduled video to another day, keeping its time unless one is given. Both click Save.
+  - `youtube_update_details` changes only the `info.json` fields given (title, description, tags, playlists, category, made for kids, comments, …) and the thumbnail, then Save; `youtube_set_thumbnail` replaces the thumbnail alone.
+  - `youtube_fill_drafts` is the popup's Autofill Shorts: each Shorts draft gets the details of the most similar filled-in short and the next empty day (5 a run by default).
+  - `youtube_delete_videos` deletes videos or drafts forever. It needs `confirmed: true`, only for videos the user named.
+  - Putting a short on a day another short has is then: list the schedule, move that short to an empty day, upload with `scheduleAt`.
+- On monetised channels the upload form is filled at a person's pace: pauses of a few seconds between fields and before each step, longest on Monetisation and Ad suitability, where uploads often failed when filled at machine speed. Each upload takes a few minutes there; the MCP now waits up to 10½ minutes for a fill.
+- `youtube_bulk_upload_shorts` counts the days the pack's own shorts take with their `scheduleAt` as taken, so a short given an empty day no longer lands on the same day as one the pack scheduled itself.
+
 ## 0.21.0
 
 - `distrokid_song_details` no longer stops working partway through an artist's or `all` run, with Browse Hack 0.25.0. When one release's page took too long ("The tab took too long to load.") Chrome could drop the background tab, and every release after it failed with "No tab with id". Now a release that fails is read once more in a fresh tab and the run goes on; its error is listed only if the second try fails too (it says "tried twice"). A sign-in page still stops the run, since every release after it would ask too.

@@ -247,7 +247,13 @@ describe("bulkUploadShorts", () => {
     const result = await bulkUploadShorts(bridge, [folder])
 
     assert.equal(result.scheduled, false)
-    assert.deepEqual(bridge.called("youtube.shortsFreeDays")[0].params, { channel: "@atomic-rap", count: 2, from: undefined })
+    // Short 2's own day counts as taken, so no other short of the pack lands on it.
+    assert.deepEqual(bridge.called("youtube.shortsFreeDays")[0].params, {
+      channel: "@atomic-rap",
+      count: 2,
+      from: undefined,
+      reserved: ["2026-11-20"]
+    })
     const infos = bridge.called("youtube.uploadOpen").map((call) => JSON.parse(call.params.infoJson))
     assert.deepEqual(
       infos.map((info) => `${info.visibility ?? "-"} ${info.scheduleAt}`),
