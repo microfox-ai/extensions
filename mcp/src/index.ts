@@ -11,6 +11,7 @@ import { z } from "zod"
 import { Bridge } from "./bridge.js"
 import { fillDistrokidReleases, recordDistrokidPacks, savedDistrokidReleases } from "./distrokid.js"
 import { bulkUploadShorts, fillYoutubeUploads } from "./youtubeUpload.js"
+import { deleteVideos, fillDrafts, getDetails, listContent, moveSchedule, setVisibility, updateDetails } from "./youtubeVideos.js"
 import { downloadMidjourneyImages, instagramDownload, startGoogleImagesBulk, startPinterestBulk, youtubeDownload } from "./downloads.js"
 import { saveGoogleAiAnswers } from "./googleAiAnswers.js"
 import { batchStatus, pauseBatch, startBatch } from "./midjourneyBatch.js"
@@ -57,6 +58,11 @@ const server = new McpServer(
       "and upload videos to YouTube Studio from local pack folders, switching to the channel info.json names and filling the " +
       "upload form (the user clicks Save, Publish or Schedule), or a Shorts pack's shorts (shorts-pack.json, youtube_bulk_upload_shorts), " +
       "each on the next day with no short on the channel. " +
+      "Videos already on a channel: youtube_list_content reads its Shorts, Videos or Live list (and empty days), " +
+      "youtube_get_details reads one video, youtube_set_visibility and youtube_move_schedule change its visibility or day, " +
+      "youtube_update_details and youtube_set_thumbnail edit it, youtube_fill_drafts fills its Shorts drafts and " +
+      "youtube_delete_videos deletes forever (only videos the user named, with confirmed: true). To put a short on a day " +
+      "another short has, move that one first (youtube_move_schedule to an empty day), then upload with scheduleAt. " +
       "Suno: suno_create and suno_cover fill Suno's own Create form and click Create in Browse Hack's Suno tab (each Create " +
       "makes two songs and spends credits; check suno_status and agree batches with the user). If Suno shows a captcha, the user " +
       "clears it in the tab: never try to solve one. Takes are recorded in MediaMake cloud under the channel's project " +
@@ -1361,7 +1367,8 @@ localTool(
     "featuredPlaces, automaticConcepts, tags, language, license, allowEmbedding, notifySubscribers, shortsRemixing, category, " +
     "comments, commentModeration, whoCanComment, commentSort, showLikes, visibility (private, unlisted, public, scheduled), " +
     "scheduleAt (\"YYYY-MM-DDTHH:MM\" in Studio's time zone) and premiere. On channels in the Partner Programme it also sets " +
-    "monetization (default on) and answers Ad suitability (adSuitability: none = None of the above, the default; skip leaves it). " +
+    "monetization (default on) and answers Ad suitability (adSuitability: none = None of the above, the default; skip leaves it); " +
+    "there the form is filled at a person's pace, with pauses of seconds at every step, so each upload takes a few minutes. " +
     "Video elements: endScreen (the title of a video to import the end screen from, or { importFrom, playlist } to also point its " +
     "playlist element at another playlist) and cards (channel cards: [{ channel, message, teaser }], 30 characters each). " +
     "abTest sets up Studio's A/B testing: 2 or 3 variants [{ thumbnail, title }], thumbnails on all, titles on all, or both. " +
@@ -1385,7 +1392,8 @@ localTool(
     "schedule { time \"HH:MM\", from \"YYYY-MM-DD\" (default tomorrow) }, defaults (info.json fields every short shares, e.g. " +
     "descriptionFile, tags, madeForKids, alteredContent, category, language, monetization) and shorts [{ video, title, ... }], " +
     "whose own fields win over the defaults; paths are relative to the folder. A short without scheduleAt goes on the next day " +
-    "from schedule.from that has no short on the channel's Shorts tab, at schedule.time; one with its own scheduleAt keeps it. " +
+    "from schedule.from that has no short on the channel's Shorts tab (nor a short of the pack with its own scheduleAt), at " +
+    "schedule.time; one with its own scheduleAt keeps it. On monetised channels each short is filled at a person's pace. " +
     "Every short is checked before anything goes up. Picking each video starts its upload, so every short leaves a draft on the " +
     "channel even if it's never scheduled, and running the pack again uploads the shorts again. Returns each short's day and " +
     "time, tab, what was filled and any warnings.",
@@ -1404,6 +1412,135 @@ localTool(
       )
   },
   ({ folders, clickSchedule }) => bulkUploadShorts(bridge, folders, { clickSchedule })
+)
+
+// --- YouTube Studio: videos already on a channel ---
+
+const channelArg = z.string().describe('The channel\'s @handle (e.g. "@anime-music-zone"), its name as Studio lists it, or its UC… channel id')
+const videoIdArg = z.string().describe("The video's id (11 characters, as youtube_list_content gives it) or its YouTube or Studio link")
+const switchNote = "It switches this Chrome profile's YouTube to the channel, as an upload does, and opens a Studio tab in front while it works."
+
+localTool(
+  "youtube_list_content",
+  "Lists a channel's Shorts, Videos or Live as YouTube Studio's Content page shows them: each item's videoId, title, " +
+    "visibility, date (YYYY-MM-DD; a scheduled one's day), draft, views, comments, likes, revenue and notices. status keeps only " +
+    "scheduled, drafts, public, private or unlisted ones. emptyDays also gives the next N days from `from` (default tomorrow) " +
+    "with nothing on that list, the days youtube_bulk_upload_shorts would use. " + switchNote,
+  {
+    channel: channelArg,
+    kind: z.enum(["shorts", "videos", "live"]).optional().describe("Which list (default shorts)"),
+    status: z.enum(["all", "scheduled", "drafts", "public", "private", "unlisted"]).optional().describe("Default all"),
+    limit: z.number().int().min(1).max(1000).optional().describe("Most items to return (default 200); more says how many were left out"),
+    emptyDays: z.number().int().min(1).max(366).optional().describe("Also list this many empty days"),
+    from: z.string().optional().describe('First day for emptyDays, "YYYY-MM-DD" (default tomorrow)')
+  },
+  (params) => listContent(bridge, params as Parameters<typeof listContent>[1]),
+  true
+)
+localTool(
+  "youtube_get_details",
+  "Reads one video's details on its YouTube Studio page as info.json fields (title, description, tags, playlists, category, " +
+    "made for kids, comments, …) and its visibility: private, unlisted, public, scheduled (with date and time) or draft. " + switchNote,
+  { channel: channelArg, videoId: videoIdArg },
+  (params) => getDetails(bridge, params as Parameters<typeof getDetails>[1]),
+  true
+)
+localTool(
+  "youtube_set_visibility",
+  "Sets a video's visibility on its YouTube Studio page and clicks Save: private, unlisted, public, or scheduled on scheduleAt. " +
+    "Public publishes it at once: use public only when the user asked for this video to go public. Returns the visibility " +
+    "before and after. A save Studio refuses leaves the tab open for the user. Drafts (unfinished uploads) can't be " +
+    "changed here: finish them with youtube_fill_drafts or in Studio. " + switchNote,
+  {
+    channel: channelArg,
+    videoId: videoIdArg,
+    visibility: z.enum(["private", "unlisted", "public", "scheduled"]),
+    scheduleAt: z
+      .string()
+      .optional()
+      .describe('With scheduled: "YYYY-MM-DDTHH:MM" in the channel\'s time zone ("YYYY-MM-DD" keeps a scheduled video\'s time)')
+  },
+  (params) => setVisibility(bridge, params as Parameters<typeof setVisibility>[1])
+)
+localTool(
+  "youtube_move_schedule",
+  "Moves a video to another day: its schedule's date (and time, if given; a scheduled video keeps its time otherwise), then " +
+    "Save. A private or unlisted video needs a time and becomes scheduled. To free a day for a new short: youtube_list_content " +
+    "with emptyDays, move the short on that day to an empty one, then upload with scheduleAt. " + switchNote,
+  {
+    channel: channelArg,
+    videoId: videoIdArg,
+    date: z.string().describe('The new day, "YYYY-MM-DD"'),
+    time: z.string().optional().describe('"HH:MM" (24-hour, the channel\'s time zone). Default: the time it has')
+  },
+  (params) => moveSchedule(bridge, params as Parameters<typeof moveSchedule>[1])
+)
+localTool(
+  "youtube_update_details",
+  "Changes a video's details on its YouTube Studio page and clicks Save. Only the fields given change: title, description, " +
+    "tags (replace the old ones; [] clears them), playlists (added to), madeForKids, ageRestricted, paidPromotion, " +
+    "alteredContent, automaticChapters, featuredPlaces, automaticConcepts, language, license, allowEmbedding, shortsRemixing, " +
+    "category, comments, commentModeration, whoCanComment, commentSort, showLikes, in info.json's form. thumbnail (a local " +
+    "image) replaces the thumbnail. Visibility and the schedule are youtube_set_visibility and youtube_move_schedule. " +
+    "Returns what changed; a save Studio refuses leaves the tab open. " + switchNote,
+  {
+    channel: channelArg,
+    videoId: videoIdArg,
+    fields: z.record(z.string(), z.unknown()).optional().describe("The info.json fields to change"),
+    thumbnail: z.string().optional().describe("Absolute path of a JPG or PNG (under 50 MB; the channel must be phone-verified)")
+  },
+  (params) => updateDetails(bridge, params as Parameters<typeof updateDetails>[1])
+)
+localTool(
+  "youtube_set_thumbnail",
+  "Replaces a video's thumbnail with a local image on its YouTube Studio page, then Save. Custom thumbnails need a " +
+    "phone-verified channel. " + switchNote,
+  {
+    channel: channelArg,
+    videoId: videoIdArg,
+    thumbnail: z.string().describe("Absolute path of a JPG or PNG, under 50 MB")
+  },
+  ({ channel, videoId, thumbnail }) => updateDetails(bridge, { channel, videoId, thumbnail })
+)
+localTool(
+  "youtube_fill_drafts",
+  "Fills a channel's Shorts drafts (uploads left unfinished), the popup's Autofill drafts: each draft gets the details of " +
+    "the filled-in short whose title is most like its own (else the latest), its own title, and the next empty day from " +
+    "`from` at `time`. Each draft waits in a Studio tab on Visibility for the user to click Schedule, unless clickSchedule. " +
+    "On monetised channels each is filled at a person's pace (a few minutes each). " + switchNote,
+  {
+    channel: channelArg,
+    time: z.string().optional().describe('"HH:MM" (24-hour, the channel\'s time zone). Default 18:30'),
+    from: z.string().optional().describe('First day to use, "YYYY-MM-DD" (default tomorrow)'),
+    limit: z.number().int().min(1).max(30).optional().describe("Most drafts this run (default 5)"),
+    clickSchedule: z
+      .boolean()
+      .optional()
+      .describe("Click Schedule on each filled draft. Default false. Set true only when the user asked in this conversation for them to be scheduled.")
+  },
+  (params) => fillDrafts(bridge, params as Parameters<typeof fillDrafts>[1])
+)
+server.registerTool(
+  "youtube_delete_videos",
+  {
+    description:
+      "Deletes videos or drafts from a channel forever, in YouTube Studio (the video's options → Delete forever). It can't be " +
+      "undone. Use it only for videos the user named in this conversation, after telling them which (title and id) will be " +
+      "deleted and getting their yes; then pass confirmed: true. Returns each video's result. " + switchNote,
+    inputSchema: {
+      channel: channelArg,
+      videoIds: z.array(videoIdArg).min(1).max(50),
+      confirmed: z.literal(true).describe("true, once the user said yes to deleting these videos")
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true }
+  },
+  async (params: Params) => {
+    try {
+      return { content: text(await deleteVideos(bridge, { channel: params.channel, videoIds: params.videoIds })) }
+    } catch (error) {
+      return { isError: true, content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }] }
+    }
+  }
 )
 
 // --- Midjourney Explore ---

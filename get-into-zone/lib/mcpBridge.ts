@@ -92,6 +92,7 @@ import { sunoCommands } from "./sunoBridge"
 import { tripoCommands } from "./tripoBridge"
 import { useWindowLifter } from "./studioFront"
 import { windowLifter } from "./windowLift"
+import { fillDraftsForMcp } from "./studioJobs"
 import { youtubeStudioCommands } from "./youtubeUploadBridge"
 import { googleAiAnswer } from "./googleAiAnswer"
 import { closeOpenedTabs, forgetOpenedTab, openTab, openTabForClaude, waitForTabLoad } from "./tabs"
@@ -886,6 +887,14 @@ const commands: Record<string, (params: any) => Promise<unknown>> = {
 
   ...distrokidCommands,
   ...youtubeStudioCommands,
+  "youtube.fillDrafts": ({ channel, time, from, clickSchedule, limit }) =>
+    fillDraftsForMcp({
+      channel: String(channel || "").trim(),
+      time: time ? String(time).padStart(5, "0") : undefined,
+      from: from ? String(from) : null,
+      finish: clickSchedule === true,
+      limit: Number(limit) > 0 ? Math.floor(Number(limit)) : undefined
+    }),
   ...sunoCommands,
   ...tripoCommands,
   ...phraslyCommands

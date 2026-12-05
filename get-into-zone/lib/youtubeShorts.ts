@@ -1,6 +1,7 @@
 // Shorts for the popup's YouTube Studio tab: shorts-pack.json (several shorts to
 // upload, made by MediaMake's pack-youtube), the days that have no short yet,
-// and which filled-in short a draft should copy.
+// and which filled-in short a draft should copy. Also a channel's content list as
+// the MCP's youtube_list_content reads it.
 
 /**
  * shorts-pack.json: `defaults` holds the info.json fields every short shares; each
@@ -22,7 +23,30 @@ export type StudioShort = {
   /** YYYY-MM-DD: the scheduled or published day, when the row shows one. */
   date: string | null
   draft: boolean
+  /** The list's other columns as Studio shows them ("1,204", "$0.00", "—"), when the list has them. */
+  views?: string
+  comments?: string
+  likes?: string
+  revenue?: string
+  /** Studio's Notices (restrictions) column: "—", "Copyright claim"… */
+  notices?: string
 }
+
+export type ContentStatus = "all" | "scheduled" | "drafts" | "public" | "private" | "unlisted"
+
+/** The items of a content list with this status. */
+export function filterContent(items: StudioShort[], status: ContentStatus): StudioShort[] {
+  if (status === "all") return items
+  if (status === "drafts") return items.filter((item) => item.draft)
+  const word = status === "scheduled" ? /^schedul/i : new RegExp(`^${status}`, "i")
+  return items.filter((item) => !item.draft && word.test(item.visibility))
+}
+
+/** The days that already have something on them: every dated item but drafts, once each, sorted. */
+export function takenDays(items: StudioShort[]): string[] {
+  return [...new Set(items.filter((item) => !item.draft && item.date).map((item) => item.date as string))].sort()
+}
+
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null
@@ -78,22 +102,6 @@ export function emptyDays(taken: Iterable<string>, count: number, from: string):
     day.setDate(day.getDate() + 1)
   }
   return days
-}
-
-const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
-
-/** Studio's date column ("12 Jan 2027 Scheduled", "Nov 3, 2026 Published") as YYYY-MM-DD. */
-export function studioDay(text: string): string | null {
-  const dayFirst = text.match(/(\d{1,2})\s+([A-Za-z]{3,})\.?,?\s+(\d{4})/)
-  const monthFirst = text.match(/([A-Za-z]{3,})\.?\s+(\d{1,2}),?\s+(\d{4})/)
-  const [day, month, year] = dayFirst
-    ? [dayFirst[1], dayFirst[2], dayFirst[3]]
-    : monthFirst
-      ? [monthFirst[2], monthFirst[1], monthFirst[3]]
-      : []
-  const index = month ? MONTHS.indexOf(month.slice(0, 3).toLowerCase()) : -1
-  if (index < 0) return null
-  return `${year}-${String(index + 1).padStart(2, "0")}-${String(Number(day)).padStart(2, "0")}`
 }
 
 /** Words that say nothing about which short it is. */

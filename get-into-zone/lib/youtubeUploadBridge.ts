@@ -2,15 +2,21 @@
 // fills the upload dialog: the Node server reads the folder and streams the
 // video and thumbnail here in small pieces; this opens one Studio tab, switches
 // to the channel info.json names, opens the upload dialog and hands the files
-// to the content script. Nothing is saved or published.
+// to the content script. Nothing is saved or published there.
+//
+// It also works on videos that are up already, each on its own Studio page: a
+// channel's content list, a video's details, its visibility and schedule, its
+// details and thumbnail (then Save), and deleting it.
 
 import { closeStudioTab, inFront } from "./studioFront"
 import { openTab, waitForTabLoad } from "./tabs"
-import { emptyDays, isoDay, type StudioShort } from "./youtubeShorts"
+import { emptyDays, filterContent, isoDay, takenDays, type ContentStatus, type StudioShort } from "./youtubeShorts"
 import {
   channelIdFromPage,
   channelKey,
+  parseVideoEdit,
   parseYoutubeUploadInfo,
+  type EditableField,
   type YoutubeChannel,
   type YoutubeFillResult,
   type YoutubeUploadInfo
@@ -39,7 +45,14 @@ function studioUrl(path: string, context = "", params: Record<string, string> = 
   return url.toString()
 }
 
-type Session = { tabId: number; port: chrome.runtime.Port; info: YoutubeUploadInfo }
+type Session = {
+  kind: "upload" | "edit"
+  tabId: number
+  port: chrome.runtime.Port
+  info: YoutubeUploadInfo
+  /** An edit's fields to change (only those). */
+  fields?: EditableField[]
+}
 
 const sessions = new Map<string, Session>()
 
@@ -198,13 +211,52 @@ async function ask<T>(tabId: number, action: string, key: string): Promise<T> {
   return reply[key] as T
 }
 
-/** The channel's Shorts tab, every page of it. */
-export async function readShortsList(tabId: number, channelId: string, context = ""): Promise<StudioShort[]> {
-  await goTo(tabId, studioUrl(`channel/${channelId}/videos/short`, context))
+export type ContentKind = "shorts" | "videos" | "live"
+const CONTENT_PATHS: Record<ContentKind, string> = { shorts: "videos/short", videos: "videos/upload", live: "videos/live" }
+
+/** One tab of the channel's content list (Shorts by default), every page of it. */
+export async function readShortsList(tabId: number, channelId: string, context = "", kind: ContentKind = "shorts"): Promise<StudioShort[]> {
+  await goTo(tabId, studioUrl(`channel/${channelId}/${CONTENT_PATHS[kind]}`, context))
   return ask<StudioShort[]>(tabId, "giz-ytstudio-shorts", "shorts")
 }
 
+const VIDEO_ID = /^[\w-]{11}$/
+
+function videoIdOf(value: unknown): string {
+  const raw = String(value || "").trim()
+  const id = raw.match(/(?:\/video\/|\/shorts\/|[?&]v=|youtu\.be\/)([\w-]{11})/)?.[1] || raw
+  if (!VIDEO_ID.test(id)) throw new Error(`"${raw}" isn't a YouTube video id (11 characters, as youtube_list_content gives them).`)
+  return id
+}
+
+function channelOf(value: unknown): string {
+  const wanted = String(value || "").trim()
+  if (!wanted) throw new Error("Name the channel: its @handle, name or channel id.")
+  return wanted
+}
+
+/** A Studio tab acting as this channel, on one video's page. */
+async function openVideoPage(channel: string, videoId: string) {
+  const tab = await openChannelTab(channel)
+  try {
+    await goTo(tab.tabId, studioUrl(`video/${videoId}/edit`, tab.context))
+    return tab
+  } catch (error) {
+    await closeStudioTab(tab.tabId)
+    throw error
+  }
+}
+
+/** Sends the Studio tab a message with its params; its page only works in a tab Chrome paints, so the tab comes forward. */
+async function tell<T = any>(tabId: number, message: Record<string, unknown>): Promise<T> {
+  const reply = await inFront(tabId, () => chrome.tabs.sendMessage(tabId, message))
+  if (!reply) throw new Error("YouTube Studio didn't answer. Reload Studio (or update Browse Hack) and try again.")
+  return reply as T
+}
+
 const CHUNK = 1024 * 1024
+/** How long a fill may take: a monetised channel's slow pace adds a few minutes. */
+const FILL_TIMEOUT_MS = 600_000
 
 /** A file as the base64 pieces the Studio tab's port takes (port messages are JSON). */
 export async function* fileChunks(file: Blob) {
@@ -242,7 +294,7 @@ async function fillOverPort(tabId: number, message: Record<string, unknown>, { t
     const abThumbnailIds = abThumbnails.map((_, index) => `ab-${index}`)
     for (const [index, file] of abThumbnails.entries()) await send(abThumbnailIds[index], file)
     return await inFront(tabId, () => new Promise<YoutubeFillResult>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("YouTube Studio took too long to fill the draft.")), 300_000)
+      const timer = setTimeout(() => reject(new Error("YouTube Studio took too long to fill the draft.")), FILL_TIMEOUT_MS)
       port.onMessage.addListener((msg: any) => {
         if (msg?.type !== "result" || !msg.result) return
         clearTimeout(timer)
@@ -298,10 +350,41 @@ export async function fillOpenDraft(tabId: number, info: YoutubeUploadInfo, fini
   return result
 }
 
-function takeSession(sessionId: unknown): Session {
+function takeSession(sessionId: unknown, kind: Session["kind"] = "upload"): Session {
   const session = sessions.get(String(sessionId || ""))
-  if (!session) throw new Error("That YouTube Studio tab is no longer being filled. Start that folder again.")
+  if (!session || session.kind !== kind) throw new Error("That YouTube Studio tab is no longer being filled. Start that folder again.")
   return session
+}
+
+/** Waits for the Studio tab's port to answer with a result, the tab in front meanwhile. */
+function resultOverPort(session: Session, message: Record<string, unknown>, what: string): Promise<any> {
+  return inFront(session.tabId, () => new Promise<any>((resolve, reject) => {
+    let settled = false
+    const finish = (done: () => void) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      session.port.onMessage.removeListener(onMessage)
+      done()
+    }
+    const timer = setTimeout(() => finish(() => reject(new Error(`YouTube Studio took too long to ${what}.`))), FILL_TIMEOUT_MS)
+    const onMessage = (msg: any) => {
+      if (msg?.type === "result" && msg.result) finish(() => resolve(msg.result))
+    }
+    session.port.onMessage.addListener(onMessage)
+    session.port.onDisconnect.addListener(() => finish(() => reject(new Error(`Lost the YouTube Studio tab before it could ${what}.`))))
+    session.port.postMessage(message)
+  }))
+}
+
+type VisibilityReply = {
+  ok: boolean
+  error?: string
+  message?: string
+  saved?: boolean
+  before?: { text: string }
+  after?: { text: string }
+  warnings?: string[]
 }
 
 export const youtubeStudioCommands: Record<string, (params: any) => Promise<unknown>> = {
@@ -325,7 +408,7 @@ export const youtubeStudioCommands: Record<string, (params: any) => Promise<unkn
 
   /** For the MCP's youtube_bulk_upload_shorts: the first `count` days from `from` (default tomorrow) with no short on
    *  the channel's Shorts tab. It switches the profile's YouTube to the channel, as an upload would. */
-  "youtube.shortsFreeDays": async ({ channel, count, from }) => {
+  "youtube.shortsFreeDays": async ({ channel, count, from, reserved }) => {
     const wanted = String(channel || "").trim()
     if (!wanted) throw new Error("Name the channel: its @handle, name or channel id.")
     const first = String(from || "").trim()
@@ -335,10 +418,12 @@ export const youtubeStudioCommands: Record<string, (params: any) => Promise<unkn
     const tab = await openChannelTab(wanted)
     try {
       const shorts = await readShortsList(tab.tabId, tab.channelId, tab.context)
-      const taken = [...new Set(shorts.filter((short) => !short.draft && short.date).map((short) => short.date as string))].sort()
+      const taken = takenDays(shorts)
+      // Days the pack itself already gives a short (its own scheduleAt) count as taken too.
+      const extra = (Array.isArray(reserved) ? reserved : []).map(String).filter((day) => /^\d{4}-\d{2}-\d{2}$/.test(day))
       return {
         channel: { name: tab.name, handle: tab.handle },
-        days: emptyDays(taken, Math.max(0, Number(count) || 0), first || isoDay(tomorrow)),
+        days: emptyDays([...taken, ...extra], Math.max(0, Number(count) || 0), first || isoDay(tomorrow)),
         taken,
         drafts: shorts.filter((short) => short.draft).length
       }
@@ -369,7 +454,7 @@ export const youtubeStudioCommands: Record<string, (params: any) => Promise<unkn
       await waitForStudio(tabId)
       const port = chrome.tabs.connect(tabId, { name: "giz-youtube-upload" })
       const sessionId = crypto.randomUUID()
-      sessions.set(sessionId, { tabId, port, info: parsed.info })
+      sessions.set(sessionId, { kind: "upload", tabId, port, info: parsed.info })
       port.onDisconnect.addListener(() => {
         if (sessions.get(sessionId)?.port === port) sessions.delete(sessionId)
       })
@@ -381,7 +466,8 @@ export const youtubeStudioCommands: Record<string, (params: any) => Promise<unkn
   },
 
   "youtube.uploadChunk": async ({ sessionId, fileId, name, mime, index, total, base64 }) => {
-    const session = takeSession(sessionId)
+    const session = sessions.get(String(sessionId || ""))
+    if (!session) throw new Error("That YouTube Studio tab is no longer being filled. Start again.")
     const id = String(fileId)
     if (index === 0 || total === 0) {
       session.port.postMessage({
@@ -402,35 +488,14 @@ export const youtubeStudioCommands: Record<string, (params: any) => Promise<unkn
     const session = takeSession(sessionId)
     // Studio's upload dialog, its dropdowns and pickers only work in a tab Chrome paints (and timers in a
     // background tab run once a second), so the tab is in front while it fills, then the user's tab comes back.
-    const result = await inFront(session.tabId, () => new Promise<any>((resolve, reject) => {
-      let settled = false
-      const timer = setTimeout(
-        () => finish(() => reject(new Error("YouTube Studio took too long to fill the upload form."))),
-        300_000
-      )
-      const finish = (done: () => void) => {
-        if (settled) return
-        settled = true
-        clearTimeout(timer)
-        session.port.onMessage.removeListener(onMessage)
-        done()
-      }
-      const onMessage = (msg: any) => {
-        if (msg?.type === "result" && msg.result) finish(() => resolve(msg.result))
-      }
-      session.port.onMessage.addListener(onMessage)
-      session.port.onDisconnect.addListener(() => {
-        finish(() => reject(new Error("Lost the YouTube Studio tab before the form was filled.")))
-      })
-      session.port.postMessage({
-        type: "fill",
-        info: session.info,
-        videoId: String(videoId || "video"),
-        thumbnailId: thumbnailId ? String(thumbnailId) : undefined,
-        abThumbnailIds: Array.isArray(abThumbnailIds) ? abThumbnailIds.map(String) : undefined,
-        finish: clickSchedule === true
-      })
-    }))
+    const result = await resultOverPort(session, {
+      type: "fill",
+      info: session.info,
+      videoId: String(videoId || "video"),
+      thumbnailId: thumbnailId ? String(thumbnailId) : undefined,
+      abThumbnailIds: Array.isArray(abThumbnailIds) ? abThumbnailIds.map(String) : undefined,
+      finish: clickSchedule === true
+    }, "fill the upload form")
     sessions.delete(sessionId)
     return { tabId: session.tabId, ...result }
   },
@@ -442,5 +507,148 @@ export const youtubeStudioCommands: Record<string, (params: any) => Promise<unkn
     sessions.delete(id)
     session.port.disconnect()
     return { aborted: true, tabId: session.tabId }
+  },
+
+  // --- Videos that are up already ---
+
+  /** A channel's content list (Shorts, Videos or Live): each item's id, title, visibility, date and the list's numbers,
+   *  filtered by status, plus the next empty days. It switches the profile's YouTube to the channel. */
+  "youtube.listContent": async ({ channel, kind, status, limit, emptyDays: wantDays, from }) => {
+    const wanted = channelOf(channel)
+    const listKind: ContentKind = kind === "videos" || kind === "live" ? kind : "shorts"
+    const statuses: ContentStatus[] = ["all", "scheduled", "drafts", "public", "private", "unlisted"]
+    const which: ContentStatus = statuses.includes(status) ? status : "all"
+    const first = String(from || "").trim()
+    if (first && !/^\d{4}-\d{2}-\d{2}$/.test(first)) throw new Error('from must be "YYYY-MM-DD".')
+    const tomorrow = new Date()
+    tomorrow.setDate(tomorrow.getDate() + 1)
+    const tab = await openChannelTab(wanted)
+    try {
+      const items = await readShortsList(tab.tabId, tab.channelId, tab.context, listKind)
+      const matching = filterContent(items, which)
+      const most = Math.max(1, Math.min(1000, Number(limit) || 200))
+      const days = Math.max(0, Math.min(366, Number(wantDays) || 0))
+      return {
+        channel: { name: tab.name, handle: tab.handle },
+        kind: listKind,
+        status: which,
+        total: items.length,
+        matching: matching.length,
+        items: matching.slice(0, most),
+        ...(matching.length > most ? { more: matching.length - most } : {}),
+        ...(days ? { emptyDays: emptyDays(takenDays(items), days, first || isoDay(tomorrow)), from: first || isoDay(tomorrow) } : {})
+      }
+    } finally {
+      await closeStudioTab(tab.tabId)
+    }
+  },
+
+  /** One video's details on its Studio page as info.json fields, and its visibility (with its schedule). */
+  "youtube.getDetails": async ({ channel, videoId }) => {
+    const id = videoIdOf(videoId)
+    const tab = await openVideoPage(channelOf(channel), id)
+    try {
+      const reply = await tell<{ ok: boolean; error?: string; fields?: Record<string, unknown>; visibility?: unknown }>(tab.tabId, {
+        action: "giz-ytstudio-details"
+      })
+      if (!reply.ok) throw new Error(reply.error || "Couldn't read the video's details.")
+      return { videoId: id, channel: { name: tab.name, handle: tab.handle }, visibility: reply.visibility, fields: reply.fields }
+    } finally {
+      await closeStudioTab(tab.tabId)
+    }
+  },
+
+  /** Private, unlisted, public or scheduled (date and time; a scheduled video keeps its time when none is given), then Save. */
+  "youtube.setVisibility": async ({ channel, videoId, visibility, date, time }) => {
+    const id = videoIdOf(videoId)
+    const want = String(visibility || "").toLowerCase()
+    if (!["private", "unlisted", "public", "scheduled"].includes(want)) throw new Error("visibility must be private, unlisted, public or scheduled.")
+    const day = String(date || "").trim()
+    const at = String(time || "").trim()
+    if (want === "scheduled" && !/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error('A schedule needs its date as "YYYY-MM-DD".')
+    if (at && !/^([01]?\d|2[0-3]):[0-5]\d$/.test(at)) throw new Error('time must be "HH:MM" (24-hour, in the channel\'s time zone).')
+    const tab = await openVideoPage(channelOf(channel), id)
+    let keep = false
+    try {
+      const change = { visibility: want, ...(want === "scheduled" ? { date: day } : {}), ...(want === "scheduled" && at ? { time: at.padStart(5, "0") } : {}) }
+      const reply = await tell<VisibilityReply>(tab.tabId, { action: "giz-ytstudio-visibility", change })
+      if (!reply.ok) {
+        keep = /left open/i.test(reply.error || "")
+        throw new Error(`${reply.error || "Couldn't change the visibility."}${keep ? ` (tab ${tab.tabId})` : ""}`)
+      }
+      return {
+        videoId: id,
+        channel: { name: tab.name, handle: tab.handle },
+        saved: reply.saved === true,
+        message: reply.message,
+        before: reply.before?.text,
+        now: reply.after?.text,
+        warnings: reply.warnings || []
+      }
+    } finally {
+      if (!keep) await closeStudioTab(tab.tabId)
+    }
+  },
+
+  /** For the MCP's youtube_update_details: a Studio tab on the video's page, ready for its thumbnail (youtube.uploadChunk)
+   *  and youtube.editCommit. Only the fields given are changed. */
+  "youtube.editOpen": async ({ channel, videoId, fields }) => {
+    const id = videoIdOf(videoId)
+    const parsed = parseVideoEdit(fields ?? {})
+    if (parsed.errors.length) throw new Error(parsed.errors.join("\n"))
+    const tab = await openVideoPage(channelOf(channel), id)
+    try {
+      const port = chrome.tabs.connect(tab.tabId, { name: "giz-youtube-upload" })
+      const sessionId = crypto.randomUUID()
+      sessions.set(sessionId, { kind: "edit", tabId: tab.tabId, port, info: parsed.info, fields: parsed.fields })
+      port.onDisconnect.addListener(() => {
+        if (sessions.get(sessionId)?.port === port) sessions.delete(sessionId)
+      })
+      return { sessionId, tabId: tab.tabId, channel: { name: tab.name, handle: tab.handle }, fields: parsed.fields, warnings: parsed.warnings }
+    } catch (error) {
+      await closeStudioTab(tab.tabId)
+      throw error
+    }
+  },
+
+  "youtube.editCommit": async ({ sessionId, thumbnailId }) => {
+    const session = takeSession(sessionId, "edit")
+    let result: YoutubeFillResult
+    try {
+      result = await resultOverPort(session, {
+        type: "edit",
+        info: session.info,
+        fields: session.fields || [],
+        thumbnailId: thumbnailId ? String(thumbnailId) : undefined
+      }, "save the video's details")
+    } finally {
+      sessions.delete(String(sessionId))
+      session.port.disconnect()
+    }
+    // A save Studio refused leaves the tab for the user to look at.
+    if (result.ok) await closeStudioTab(session.tabId)
+    return { tabId: result.ok ? undefined : session.tabId, ...result }
+  },
+
+  /** Deletes videos forever, one page after another in one tab. Each answer says what was deleted. */
+  "youtube.deleteVideos": async ({ channel, videoIds }) => {
+    const ids = (Array.isArray(videoIds) ? videoIds : [videoIds]).map(videoIdOf)
+    if (!ids.length) throw new Error("Name the videos to delete.")
+    const tab = await openChannelTab(channelOf(channel))
+    const results: { videoId: string; deleted: boolean; title?: string; error?: string }[] = []
+    try {
+      for (const id of ids) {
+        try {
+          await goTo(tab.tabId, studioUrl(`video/${id}/edit`, tab.context))
+          const reply = await tell<{ ok: boolean; error?: string; title?: string }>(tab.tabId, { action: "giz-ytstudio-delete" })
+          results.push(reply.ok ? { videoId: id, deleted: true, title: reply.title } : { videoId: id, deleted: false, error: reply.error })
+        } catch (error) {
+          results.push({ videoId: id, deleted: false, error: error instanceof Error ? error.message : String(error) })
+        }
+      }
+    } finally {
+      await closeStudioTab(tab.tabId)
+    }
+    return { channel: { name: tab.name, handle: tab.handle }, deleted: results.filter((item) => item.deleted).length, results }
   }
 }

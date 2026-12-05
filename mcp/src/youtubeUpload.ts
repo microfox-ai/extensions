@@ -22,13 +22,15 @@ const VIDEO_MIME: Record<string, string> = {
   ".flv": "video/x-flv",
   ".3gp": "video/3gpp"
 }
-const IMAGE_MIME: Record<string, string> = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png" }
+export const IMAGE_MIME: Record<string, string> = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png" }
 const CHUNK = 1024 * 1024
 // The whole video is held in the Studio tab before YouTube reads it.
 const VIDEO_MAX = 4 * 1024 ** 3
-const THUMBNAIL_MAX = 50 * 1024 ** 2
+export const THUMBNAIL_MAX = 50 * 1024 ** 2
+// The extension gives a fill 10 minutes (longer, paced like a person, on monetised channels); this waits a little more.
+const FILL_WAIT_MS = 630_000
 
-type LocalFile = { path: string; name: string; mime: string; size: number }
+export type LocalFile = { path: string; name: string; mime: string; size: number }
 
 export type UploadOutcome = {
   folder: string
@@ -47,7 +49,7 @@ async function isFile(path: string): Promise<boolean> {
   return (await stat(path).catch(() => null))?.isFile() ?? false
 }
 
-async function localFile(dir: string, relative: string, mimes: Record<string, string>, what: string) {
+export async function localFile(dir: string, relative: string, mimes: Record<string, string>, what: string) {
   const path = isAbsolute(relative) ? relative : resolve(dir, relative)
   const info = await stat(path).catch(() => null)
   if (!info?.isFile()) throw new Error(`${what} ${relative} isn't in ${dir}.`)
@@ -73,7 +75,7 @@ type ResolvedUpload = {
   notes: string[]
 }
 
-function errorText(error: unknown): string {
+export function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
@@ -163,7 +165,7 @@ async function readUpload(dir: string): Promise<ResolvedUpload> {
   return resolveUpload(dir, info as Record<string, unknown>, true)
 }
 
-async function sendFile(bridge: Bridge, sessionId: string, fileId: string, file: LocalFile) {
+export async function sendFile(bridge: Bridge, sessionId: string, fileId: string, file: LocalFile) {
   const total = Math.max(1, Math.ceil(file.size / CHUNK))
   const handle = await open(file.path, "r")
   try {
@@ -213,7 +215,7 @@ async function uploadOne(bridge: Bridge, folder: string, upload: ResolvedUpload,
         ...(abThumbnailIds.length ? { abThumbnailIds } : {}),
         ...(finish ? { finish: true } : {})
       },
-      330_000
+      FILL_WAIT_MS
     )) as Omit<UploadOutcome, "folder">
     return {
       folder,
@@ -350,10 +352,22 @@ async function uploadShortsPack(bridge: Bridge, folder: string, finish: boolean)
   if (errors.length) throw new Error(`Nothing was uploaded. ${errors.join(" ")}`)
 
   const needing = items.filter((item) => item.needsDay).length
+  // Days the pack's own shorts take with their scheduleAt are taken too, so two shorts never share a day.
+  const reserved = [
+    ...new Set(
+      items
+        .map((item) => String(item.upload.fields.scheduleAt ?? "").match(/^(\d{4}-\d{2}-\d{2})/)?.[1])
+        .filter((day): day is string => !!day)
+    )
+  ]
   let days: string[] = []
   if (needing) {
     const found = (await bridge
-      .call("youtube.shortsFreeDays", { channel: pack.channel, count: needing, from: pack.schedule?.from ?? undefined }, 180_000)
+      .call(
+        "youtube.shortsFreeDays",
+        { channel: pack.channel, count: needing, from: pack.schedule?.from ?? undefined, ...(reserved.length ? { reserved } : {}) },
+        180_000
+      )
       .catch((error) => {
         throw /unknown method/i.test(errorText(error)) ? new Error(OLD_EXTENSION) : error
       })) as { days?: string[] }
