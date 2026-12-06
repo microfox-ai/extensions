@@ -4,7 +4,7 @@
 import assert from "node:assert/strict"
 import { describe, test } from "node:test"
 
-import { channelIdFromPage, parseVideoEdit, parseYoutubeUploadInfo } from "./youtubeUpload.ts"
+import { channelIdFromPage, parseVideoEdit, parseYoutubeUploadInfo, ratingSaved } from "./youtubeUpload.ts"
 
 describe("an @handle's channel page", () => {
   test("gives the channel id from its canonical link", () => {
@@ -144,5 +144,20 @@ describe("editing an uploaded video's details", () => {
     assert.match(errors.join(" "), /madeForKids/)
     assert.match(errors.join(" "), /title can't be empty/)
     assert.deepEqual(warnings, ['"colour" isn\'t a field Browse Hack changes; it was left out.'])
+  })
+})
+
+describe("Studio's toast after Submit rating", () => {
+  test("says the Ad suitability rating was saved", () => {
+    assert.equal(ratingSaved("Rating saved"), true)
+    assert.equal(ratingSaved("  Rating   saved  Dismiss"), true)
+    assert.equal(ratingSaved("Your rating was saved"), true)
+  })
+
+  test("says nothing about it otherwise", () => {
+    assert.equal(ratingSaved(""), false)
+    assert.equal(ratingSaved("Something went wrong. Try again."), false)
+    assert.equal(ratingSaved("Couldn't save your rating"), false)
+    assert.equal(ratingSaved("Video saved as draft"), false)
   })
 })

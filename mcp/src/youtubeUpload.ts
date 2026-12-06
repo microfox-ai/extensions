@@ -27,8 +27,8 @@ const CHUNK = 1024 * 1024
 // The whole video is held in the Studio tab before YouTube reads it.
 const VIDEO_MAX = 4 * 1024 ** 3
 export const THUMBNAIL_MAX = 50 * 1024 ** 2
-// The extension gives a fill 10 minutes (longer, paced like a person, on monetised channels); this waits a little more.
-const FILL_WAIT_MS = 630_000
+// The extension gives a fill 5 minutes; this waits a little more.
+const FILL_WAIT_MS = 330_000
 
 export type LocalFile = { path: string; name: string; mime: string; size: number }
 

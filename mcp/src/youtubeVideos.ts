@@ -142,8 +142,8 @@ export async function deleteVideos(bridge: Bridge, params: { channel: string; vi
   )
 }
 
-/** Fill time per draft: up to 10 minutes on a monetised channel, where the form is filled at a person's pace. */
-const DRAFT_MS = 11 * 60_000
+/** Fill time per draft: the extension gives each 5 minutes; this waits a little more. */
+const DRAFT_MS = 330_000
 
 export async function fillDrafts(
   bridge: Bridge,
