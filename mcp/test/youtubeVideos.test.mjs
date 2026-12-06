@@ -181,6 +181,6 @@ describe("the other commands", () => {
     await fillDrafts(bridge, { channel: "@g", time: "9:30" })
     const [call] = bridge.called("youtube.fillDrafts")
     assert.deepEqual(call.params, { channel: "@g", time: "09:30", limit: 5, clickSchedule: false })
-    assert.equal(call.timeoutMs, 3 * 60_000 + 5 * 11 * 60_000)
+    assert.equal(call.timeoutMs, 3 * 60_000 + 5 * 330_000)
   })
 })

@@ -7,6 +7,12 @@ last release; see `.github/workflows/release-browse-hack-mcp.yml`). They show
 on Browse Hack's page on MediaMake and in `get_status` / `update_browse_hack`
 after an update.
 
+## 0.22.1
+
+- Uploads on monetised channels are fast again, with Browse Hack 0.26.1. The person's pace from 0.26.0 (pauses of seconds at every field and step) is gone: in a test on a monetised channel Studio took Monetisation and the Ad suitability rating at full speed, mid-upload, in 9 seconds, so the pauses only made each upload take minutes. A fill gets 5 minutes again.
+- Ad suitability no longer reads "Submit rating is off" as the rating being in before Submit was pressed (Submit is off too while Studio is still working out the rating), which could leave an upload on Ad suitability after reporting "Ad suitability: None of the above". When Studio doesn't take the rating, Submit rating is pressed again for up to a minute, ticking None of the above again if the questions came back, and the warning quotes Studio's own message. "Stayed on …" warnings quote Studio's message too.
+- `youtube_get_details` gives a scheduled video's date and time (they came back empty). Studio's page says only "Scheduled" under Visibility, so the day and time are read from the Visibility popup, which is closed again with nothing changed. `youtube_move_schedule` and `youtube_set_visibility` show the day and time in `before` and `now` the same way, and warn when Studio shows another day or time than the one asked for.
+
 ## 0.22.0
 
 - Tools for videos already on a channel, with Browse Hack 0.26.0, so an agent can manage a channel's schedule itself:

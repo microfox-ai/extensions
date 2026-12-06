@@ -1368,7 +1368,7 @@ localTool(
     "comments, commentModeration, whoCanComment, commentSort, showLikes, visibility (private, unlisted, public, scheduled), " +
     "scheduleAt (\"YYYY-MM-DDTHH:MM\" in Studio's time zone) and premiere. On channels in the Partner Programme it also sets " +
     "monetization (default on) and answers Ad suitability (adSuitability: none = None of the above, the default; skip leaves it); " +
-    "there the form is filled at a person's pace, with pauses of seconds at every step, so each upload takes a few minutes. " +
+    "if Studio doesn't take the rating, Submit rating is pressed again for up to a minute. " +
     "Video elements: endScreen (the title of a video to import the end screen from, or { importFrom, playlist } to also point its " +
     "playlist element at another playlist) and cards (channel cards: [{ channel, message, teaser }], 30 characters each). " +
     "abTest sets up Studio's A/B testing: 2 or 3 variants [{ thumbnail, title }], thumbnails on all, titles on all, or both. " +
@@ -1393,7 +1393,7 @@ localTool(
     "descriptionFile, tags, madeForKids, alteredContent, category, language, monetization) and shorts [{ video, title, ... }], " +
     "whose own fields win over the defaults; paths are relative to the folder. A short without scheduleAt goes on the next day " +
     "from schedule.from that has no short on the channel's Shorts tab (nor a short of the pack with its own scheduleAt), at " +
-    "schedule.time; one with its own scheduleAt keeps it. On monetised channels each short is filled at a person's pace. " +
+    "schedule.time; one with its own scheduleAt keeps it. " +
     "Every short is checked before anything goes up. Picking each video starts its upload, so every short leaves a draft on the " +
     "channel even if it's never scheduled, and running the pack again uploads the shorts again. Returns each short's day and " +
     "time, tab, what was filled and any warnings.",
@@ -1507,7 +1507,7 @@ localTool(
   "Fills a channel's Shorts drafts (uploads left unfinished), the popup's Autofill drafts: each draft gets the details of " +
     "the filled-in short whose title is most like its own (else the latest), its own title, and the next empty day from " +
     "`from` at `time`. Each draft waits in a Studio tab on Visibility for the user to click Schedule, unless clickSchedule. " +
-    "On monetised channels each is filled at a person's pace (a few minutes each). " + switchNote,
+    switchNote,
   {
     channel: channelArg,
     time: z.string().optional().describe('"HH:MM" (24-hour, the channel\'s time zone). Default 18:30'),

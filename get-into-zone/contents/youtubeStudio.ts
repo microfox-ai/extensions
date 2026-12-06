@@ -1,6 +1,5 @@
 import type { PlasmoCSConfig } from "plasmo"
 
-import { paceMs, type PaceStep } from "../lib/humanPace"
 import {
   channelMatches,
   type EditableField,
@@ -8,9 +7,10 @@ import {
   type YoutubeChannel,
   type YoutubeChannelCard,
   type YoutubeFillResult,
-  type YoutubeUploadInfo
+  type YoutubeUploadInfo,
+  ratingSaved
 } from "../lib/youtubeUpload"
-import { readVisibility, studioDay, timeLike, timeMinutes } from "../lib/youtubeSchedule"
+import { readVisibility, scheduleShown, studioDay, timeLike, timeMinutes, visibilityLine } from "../lib/youtubeSchedule"
 import type { StudioShort } from "../lib/youtubeShorts"
 
 // YouTube Studio: lists the channels in the account menu, switches between
@@ -92,7 +92,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   if (msg?.action === "giz-ytstudio-details") {
     readDetails().then(
-      (fields) => sendResponse({ ok: true, fields, visibility: pageVisibility() }),
+      async (fields) => sendResponse({ ok: true, fields, visibility: await pageVisibilityWithSchedule().catch(pageVisibility) }),
       (error) => sendResponse({ ok: false, error: errorText(error) })
     )
     return true
@@ -358,18 +358,6 @@ let formRoot: (() => HTMLElement | null) | null = null
 
 function dialog(): HTMLElement | null {
   return formRoot ? formRoot() : document.querySelector<HTMLElement>("ytcp-uploads-dialog")
-}
-
-/** On a monetised channel the fill pauses like a person (lib/humanPace.ts); Studio refuses a form filled at machine speed there. */
-let humanPace = false
-
-async function pace(step: PaceStep) {
-  if (humanPace) await sleep(paceMs(step))
-}
-
-/** The upload dialog's steps include Monetisation: the channel is in the Partner Programme. */
-function monetisedDialog(): boolean {
-  return /moneti[sz]ation/i.test(text(document.querySelector("ytcp-uploads-dialog ytcp-stepper")))
 }
 
 /** The "Select files" step; its file input itself is hidden. */
@@ -774,10 +762,8 @@ async function setMonetization(info: YoutubeUploadInfo, filled: string[], warnin
     warnings.push("Studio's monetisation dialog didn't open; set it under Monetisation.")
     return
   }
-  await pace("monetization")
   if (choice.getAttribute("aria-checked") !== "true") choice.click()
   await sleep(200)
-  await pace("monetization")
   const done = choice.closest("ytcp-video-monetization-edit-dialog")?.querySelector<HTMLElement>("ytcp-button#save-button")
   if (choice.getAttribute("aria-checked") !== "true" || !done) {
     warnings.push(`Couldn't turn monetisation ${on ? "on" : "off"}; set it under Monetisation.`)
@@ -788,40 +774,65 @@ async function setMonetization(info: YoutubeUploadInfo, filled: string[], warnin
   filled.push(`Monetisation: ${on ? "on" : "off"}`)
 }
 
+/** How long Ad suitability's Submit rating is pressed again when Studio doesn't take it. */
+const RATING_TRIES_MS = 60_000
+
+/** The text of Studio's toast, when one is showing ("Rating saved", "Something went wrong"). */
+function studioToast(): string {
+  return shownIn<HTMLElement>("tp-yt-paper-toast, ytcp-toast, ytcp-app-snackbar").map(text).filter(Boolean).join(" ")
+}
+
 async function answerAdSuitability(info: YoutubeUploadInfo, filled: string[], warnings: string[]) {
   if (info.adSuitability === "skip") {
     warnings.push("Ad suitability is left for you (adSuitability is skip): answer it, click Submit rating, then Next.")
     return
   }
-  const section = dialog()?.querySelector<HTMLElement>("ytcp-uploads-content-ratings")
-  const none = section?.querySelector<HTMLElement>("ytcp-checkbox-lit.all-none-checkbox")
-  const submit = () => section?.querySelector<HTMLElement>("ytcp-button#submit-questionnaire-button")
+  // Looked up each time: Studio can draw the questions again while the video uploads.
+  const section = () => dialog()?.querySelector<HTMLElement>("ytcp-uploads-content-ratings")
+  const none = () => section()?.querySelector<HTMLElement>("ytcp-checkbox-lit.all-none-checkbox") ?? null
+  const submit = () => section()?.querySelector<HTMLElement>("ytcp-button#submit-questionnaire-button")
   // A draft opened again shows its rating instead of the questions.
-  if (!shown(none) || !shown(submit())) return
+  if (!shown(none()) || !shown(submit())) return
   if (info.adSuitability === null) warnings.push('adSuitability isn\'t in info.json; answered None of the above (set "skip" to answer it yourself).')
-  if (humanPace) {
-    // Read the questions as a person would: down to None of the above, then a pause.
-    none.scrollIntoView({ block: "center", behavior: "smooth" })
-    await pace("adRead")
-  }
-  if (!(await setCheckbox(none, true))) {
+  if (!(await setCheckbox(none(), true))) {
     warnings.push("Couldn't tick None of the above under Ad suitability.")
     return
   }
   // Studio works out its overall rating ("Safe for ads") first; a Submit pressed before that is ignored.
   await sleep(2500)
-  if (humanPace) {
-    submit()?.scrollIntoView({ block: "center", behavior: "smooth" })
-    await pace("adSubmit")
+  // Studio takes the rating with a "Rating saved" toast and turns Submit off. Submit is off before it has worked out
+  // the rating too, so off counts only after a press (the old check read that as taken, and Next then stayed put).
+  // Tested 6 Dec 2026, Studio took it at machine speed and mid-upload. A press Studio ignores is pressed again for
+  // up to a minute, ticking None of the above again if the questions came back.
+  let said = ""
+  let pressed = false
+  const taken = () => {
+    const toast = studioToast()
+    if (toast) said = toast
+    const box = none()
+    return ratingSaved(said) || (pressed && !!box && checkboxState(box) === true && !enabled(submit()))
   }
-  for (let attempt = 0; attempt < 2 && enabled(submit()); attempt++) {
-    const button = await waitFor(() => (enabled(submit()) ? submit() : null), 5000)
-    if (!button) break
-    press(button)
-    if (await waitFor(() => !enabled(submit()), 8000)) break
+  const until = Date.now() + RATING_TRIES_MS
+  let saved = false
+  while (!saved && Date.now() < until) {
+    const box = none()
+    if (box && checkboxState(box) !== true) await setCheckbox(box, true)
+    const button = await waitFor(() => (enabled(submit()) ? submit() : null), 10_000)
+    if (button) {
+      press(button)
+      pressed = true
+    }
+    saved = !!(await waitFor(taken, 8000))
+    // Submit is off while the rating is sent; it comes back on when Studio refuses it.
+    if (saved && !ratingSaved(said)) {
+      await sleep(1500)
+      saved = taken()
+    }
   }
-  if (enabled(submit())) {
-    warnings.push("Studio didn't take the Ad suitability rating: click Submit rating, then Next.")
+  if (!saved) {
+    warnings.push(
+      "Studio didn't take the Ad suitability rating" + (said ? ` (Studio said: "${said}")` : "") + ": click Submit rating, then Next."
+    )
     return
   }
   filled.push("Ad suitability: None of the above")
@@ -1258,9 +1269,7 @@ async function setVisibility(info: YoutubeUploadInfo, filled: string[], warnings
     await waitFor(() => shown(dialog()?.querySelector("#datepicker-trigger")) || null, 5000)
   }
   if (!info.scheduleAt) return
-  await pace("schedule")
   const dateProblem = await setScheduleDate(info.scheduleAt.date)
-  await pace("schedule")
   const timeProblem = await setScheduleTime(info.scheduleAt.time)
   if (!dateProblem && !timeProblem) filled.push(`Schedule: ${info.scheduleAt.date} ${info.scheduleAt.time} (Studio's time zone)`)
   else {
@@ -1332,6 +1341,34 @@ function closeWithEscape(target: Element) {
   target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true, composed: true }))
 }
 
+/** The schedule's day and time in an open Visibility popup (a scheduled video's popup opens on Schedule). */
+async function popupSchedule(popup: HTMLElement) {
+  if (!shown(popup.querySelector("#datepicker-trigger"))) {
+    const expand = popup.querySelector<HTMLElement>("#second-container-expand-button")
+    if (expand) press(expand)
+    await waitFor(() => shown(popup.querySelector("#datepicker-trigger")), 3000)
+  }
+  // The popup has a second, hidden time box (Premiere's); the shown one is the schedule's.
+  const time = shownIn<HTMLInputElement>("#time-of-day-container input", popup)[0]
+  return scheduleShown(text(popup.querySelector("#datepicker-trigger")), time?.value || "")
+}
+
+/** The page's Visibility with a schedule's day and time. The page says only "Scheduled" (seen 6 Dec 2026), so they're
+ *  read from the Visibility popup, which is closed again with Escape: nothing on the page changes. */
+async function pageVisibilityWithSchedule() {
+  const state = pageVisibility()
+  if (state.visibility !== "scheduled" || (state.date && state.time)) return state
+  const popup = await openVisibilityPopup()
+  if (!popup) return state
+  try {
+    const schedule = await popupSchedule(popup)
+    return { ...state, date: schedule.date ?? state.date, time: schedule.time ?? state.time }
+  } finally {
+    closeWithEscape(popup)
+    await waitFor(() => !shown(popup.querySelector("ytcp-video-visibility-select")), 3000)
+  }
+}
+
 /** Sets the video's visibility (and schedule) in its Visibility popup, then saves the page. */
 async function changeVisibility(change: VisibilityChange) {
   const field = await waitFor(visibilityField, 20_000)
@@ -1346,6 +1383,8 @@ async function changeVisibility(change: VisibilityChange) {
   }
   const popup = await openVisibilityPopup()
   if (!popup) return { ok: false, error: "Studio's Visibility popup didn't open.", before }
+  // Its schedule, read before anything changes.
+  if (before.visibility === "scheduled" && !before.date) Object.assign(before, await popupSchedule(popup))
   const warnings: string[] = []
   formRoot = () => popup
   try {
@@ -1391,10 +1430,12 @@ async function changeVisibility(change: VisibilityChange) {
   const { saved, problem } = await savePage()
   if (problem) return { ok: false, error: problem, before, warnings }
   await sleep(500)
-  const after = pageVisibility()
+  const after = await pageVisibilityWithSchedule().catch(pageVisibility)
   const asked = change.visibility === "scheduled" ? `scheduled for ${change.date}${change.time ? ` ${change.time}` : ""}` : change.visibility
-  if (after.visibility && after.visibility !== change.visibility) warnings.push(`Studio now shows "${after.text}", not ${asked}.`)
-  else if (change.visibility === "scheduled" && after.date && after.date !== change.date) warnings.push(`Studio now shows "${after.text}"; check the day.`)
+  const now = visibilityLine(after)
+  if (after.visibility && after.visibility !== change.visibility) warnings.push(`Studio now shows "${now}", not ${asked}.`)
+  else if (change.visibility === "scheduled" && after.date && after.date !== change.date) warnings.push(`Studio now shows "${now}"; check the day.`)
+  else if (change.visibility === "scheduled" && change.time && after.time && after.time !== change.time) warnings.push(`Studio now shows "${now}"; check the time.`)
   return { ok: true, saved, message: saved ? `Saved: ${asked}.` : `Nothing to save: it was already ${asked}.`, before, after, warnings }
 }
 
@@ -1404,7 +1445,6 @@ async function editDetails(info: YoutubeUploadInfo, fields: EditableField[], thu
   const editor = await waitFor(() => firstShown<HTMLElement>("ytcp-video-details-section ytcp-video-metadata-editor"), 20_000)
   if (!editor) return { ok: false, message: "The video's Studio page didn't load.", warnings, filled }
   if (pageVisibility().visibility === "draft") return { ok: false, message: DRAFT_PAGE, warnings, filled }
-  humanPace = false
   thumbnailStarts.length = 0
   formRoot = () => document.querySelector<HTMLElement>("ytcp-video-details-section")
   try {
@@ -1714,7 +1754,6 @@ async function fillDetails(
   }
 
   if (want("description") && info.description !== null) {
-    await pace("field")
     const box = firstShown<HTMLElement>("#description-textarea #textbox", dialog() || document)
     if (box && setEditable(box, info.description)) filled.push("Description")
     else warnings.push("The description didn't stick; check it.")
@@ -1722,18 +1761,15 @@ async function fillDetails(
 
   let thumbnailProblem: string | null = null
   if (thumbnail && want("thumbnail")) {
-    await pace("field")
     thumbnailProblem = await setThumbnail(thumbnail)
     if (!thumbnailProblem) filled.push(`Thumbnail: ${thumbnail.name}`)
   }
 
   if (want("playlists") && info.playlists.length) {
-    await pace("field")
     await choosePlaylists(info.playlists, filled, warnings)
   }
 
   if (want("madeForKids")) {
-    await pace("field")
     if (chooseRadio(info.madeForKids ? "VIDEO_MADE_FOR_KIDS_MFK" : "VIDEO_MADE_FOR_KIDS_NOT_MFK")) {
       filled.push(`Made for Kids: ${info.madeForKids ? "yes" : "no"}`)
     } else warnings.push("Couldn't answer Made for Kids.")
@@ -1747,20 +1783,17 @@ async function fillDetails(
   // Everything below lives under Show more.
   const advanced = () => dialog()?.querySelector("ytcp-video-metadata-editor-advanced")
   if (!shown(advanced())) {
-    await pace("field")
     dialog()?.querySelector<HTMLElement>("#toggle-button")?.click()
     await waitFor(() => shown(advanced()) || null, 3000)
   }
 
   const yesNo = (value: boolean) => (value ? "yes" : "no")
   if (want("paidPromotion") && info.paidPromotion !== null) {
-    await pace("field")
     if (chooseRadio(info.paidPromotion ? "VIDEO_PAID_PRODUCT_PLACEMENT_NOTIFY" : "VIDEO_PAID_PRODUCT_PLACEMENT_NO")) {
       filled.push(`Paid promotion: ${yesNo(info.paidPromotion)}`)
     } else warnings.push("Couldn't answer Paid promotion.")
   }
   if (want("alteredContent") && info.alteredContent !== null) {
-    await pace("field")
     if (chooseRadio(info.alteredContent ? "VIDEO_HAS_ALTERED_CONTENT_YES" : "VIDEO_HAS_ALTERED_CONTENT_NO")) {
       filled.push(`AI use (altered or synthetic content): ${yesNo(info.alteredContent)}`)
     } else warnings.push("Couldn't answer AI use.")
@@ -1780,13 +1813,11 @@ async function fillDetails(
   ]
   for (const [field, value, label, find] of flags) {
     if (value === null || (field !== "notifySubscribers" && !want(field))) continue
-    await pace("field")
     if (await setCheckbox(find(), value)) filled.push(`${label}: ${value ? "on" : "off"}`)
     else warnings.push(`Couldn't set ${label}.`)
   }
 
   if (want("tags") && info.tags && (info.tags.length || replaceTags)) {
-    await pace("field")
     const count = await addTags(info.tags, replaceTags)
     if (count < 0) warnings.push("Couldn't remove the tags already there, so the tags weren't changed; check Tags.")
     else if (!info.tags.length) filled.push("Tags: cleared")
@@ -1794,12 +1825,10 @@ async function fillDetails(
     else warnings.push(`Only ${count} of ${info.tags.length} tags went in; check Tags.`)
   }
   if (want("language") && info.language) {
-    await pace("field")
     if (await chooseLanguage(info.language)) filled.push(`Language: ${info.language}`)
     else warnings.push(`Studio has no video language "${info.language}".`)
   }
   if (want("license") && info.license) {
-    await pace("field")
     const select = dialog()?.querySelector("ytcp-form-select#license") ?? null
     if (await chooseFromDropdown(select, { testId: LICENSE[info.license] })) filled.push(`Licence: ${info.license}`)
     else warnings.push("Couldn't set the licence.")
@@ -1809,7 +1838,6 @@ async function fillDetails(
     else warnings.push("Couldn't set Shorts remixing.")
   }
   if (want("category") && info.category) {
-    await pace("field")
     const select = dialog()?.querySelector("ytcp-form-select#category") ?? null
     if (await chooseFromDropdown(select, { testId: CATEGORY_PREFIX + info.category })) {
       filled.push(`Category: ${text(select).replace(/^category\s*/i, "") || info.category}`)
@@ -1822,13 +1850,11 @@ async function fillDetails(
   ]
   for (const [field, value, label, id, ids] of selects) {
     if (!value || !want(field)) continue
-    await pace("field")
     const select = dialog()?.querySelector(`ytcp-select#${id}`) ?? null
     if (shown(select) && (await chooseFromDropdown(select, { testId: ids[value] }))) filled.push(`${label}: ${value}`)
     else warnings.push(`Couldn't set ${label} (comments may be off).`)
   }
   if (want("commentSort") && info.commentSort) {
-    await pace("field")
     if (await chooseCommentSort(COMMENT_SORT[info.commentSort])) filled.push(`Comment sort: ${info.commentSort}`)
     else warnings.push("Couldn't set Sort by for comments.")
   }
@@ -1853,8 +1879,6 @@ async function fillForm(
 ): Promise<YoutubeFillResult> {
   thumbnailStarts.length = 0
   await sleep(800)
-  humanPace = monetisedDialog()
-  if (humanPace) filled.push("Pace: slow, like a person (the channel is monetised)")
 
   await fillDetails(titleBox, info, thumbnail, () => true, false, filled, warnings)
   if (info.abTest) await setAbTest(info.abTest, abThumbnails, filled, warnings)
@@ -1866,10 +1890,6 @@ async function fillForm(
   const seen = new Set<Step>()
   while (step && step !== "visibility" && !seen.has(step)) {
     seen.add(step)
-    if (step === "monetization" && !humanPace) {
-      humanPace = true
-      filled.push("Pace: slow, like a person (the channel is monetised)")
-    }
     if (step === "monetization") await setMonetization(info, filled, warnings)
     if (step === "ad-suitability") await answerAdSuitability(info, filled, warnings)
     if (step === "video-elements") {
@@ -1877,10 +1897,9 @@ async function fillForm(
       if (info.cards.length) await addCards(info.cards, filled, warnings)
     }
     const from: Step = step
-    await pace("step")
     step = await nextStep()
     if (!step) {
-      const errors = dialogErrors()
+      const errors = [...dialogErrors(), studioToast()].filter(Boolean)
       warnings.push(
         `Stayed on ${STEP_NAMES[from]}: Studio wouldn't go on to the next step` + (errors.length ? ` (${errors.join(" ")})` : "") + "."
       )
@@ -1897,7 +1916,6 @@ async function fillForm(
   if (progress) filled.push(`Upload: ${progress}`)
   const videoUrl = link?.href
   if (finish && step === "visibility") {
-    await pace("step")
     const problem = await scheduleIt(info, warnings)
     if (!problem) {
       return { ok: true, message: `Scheduled for ${info.scheduleAt?.date} ${info.scheduleAt?.time}.`, warnings, filled, videoUrl, scheduled: true }

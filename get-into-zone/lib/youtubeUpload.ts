@@ -529,3 +529,9 @@ export function parseVideoEdit(raw: unknown): {
   if (given.has("description") && info.description === null) info.description = ""
   return { info, fields, errors, warnings }
 }
+
+/** Whether Studio's toast after Submit rating says the Ad suitability rating went in ("Rating saved"). */
+export function ratingSaved(toast: string): boolean {
+  const said = toast.replace(/\s+/g, " ").trim()
+  return /\brating\b.*\bsaved\b/i.test(said) && !/n['’]t\b|\bnot\b|fail|error/i.test(said)
+}

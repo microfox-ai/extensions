@@ -10,6 +10,7 @@
 
 import { closeStudioTab, inFront } from "./studioFront"
 import { openTab, waitForTabLoad } from "./tabs"
+import { visibilityLine, type VisibilityState } from "./youtubeSchedule"
 import { emptyDays, filterContent, isoDay, takenDays, type ContentStatus, type StudioShort } from "./youtubeShorts"
 import {
   channelIdFromPage,
@@ -255,8 +256,8 @@ async function tell<T = any>(tabId: number, message: Record<string, unknown>): P
 }
 
 const CHUNK = 1024 * 1024
-/** How long a fill may take: a monetised channel's slow pace adds a few minutes. */
-const FILL_TIMEOUT_MS = 600_000
+/** How long a fill may take. */
+const FILL_TIMEOUT_MS = 300_000
 
 /** A file as the base64 pieces the Studio tab's port takes (port messages are JSON). */
 export async function* fileChunks(file: Blob) {
@@ -382,8 +383,8 @@ type VisibilityReply = {
   error?: string
   message?: string
   saved?: boolean
-  before?: { text: string }
-  after?: { text: string }
+  before?: VisibilityState & { text: string }
+  after?: VisibilityState & { text: string }
   warnings?: string[]
 }
 
@@ -581,8 +582,8 @@ export const youtubeStudioCommands: Record<string, (params: any) => Promise<unkn
         channel: { name: tab.name, handle: tab.handle },
         saved: reply.saved === true,
         message: reply.message,
-        before: reply.before?.text,
-        now: reply.after?.text,
+        before: visibilityLine(reply.before),
+        now: visibilityLine(reply.after),
         warnings: reply.warnings || []
       }
     } finally {

@@ -74,6 +74,22 @@ export function readVisibility(shownText: string): VisibilityState {
               : null
   if (visibility !== "scheduled") return { visibility, date: null, time: null }
   const minutes = timeMinutes(textNow.replace(/^\D+/, "").replace(/^\d{1,2}\s+[A-Za-z]{3,}\.?,?\s+\d{4}|^[A-Za-z]{3,}\.?\s+\d{1,2},?\s+\d{4}/, ""))
-  const time = minutes === null ? null : `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`
-  return { visibility, date: studioDay(textNow), time }
+  return { visibility, date: studioDay(textNow), time: hhmm(minutes) }
+}
+
+function hhmm(minutes: number | null): string | null {
+  return minutes === null ? null : `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`
+}
+
+/** A schedule as the Visibility popup shows it: its date trigger ("7 Dec 2026") and time box ("6:30 PM").
+ *  A scheduled video's page says only "Scheduled", so this is where its day and time are. */
+export function scheduleShown(dateText: string, timeText: string): { date: string | null; time: string | null } {
+  return { date: studioDay(dateText), time: hhmm(timeMinutes(timeText)) }
+}
+
+/** A video's visibility in one line: what Studio says, with a schedule's day and time when Studio's words don't have them. */
+export function visibilityLine(state: (VisibilityState & { text: string }) | undefined): string | undefined {
+  if (!state) return undefined
+  if (state.visibility !== "scheduled" || !state.date || studioDay(state.text)) return state.text
+  return [state.text || "Scheduled", state.date, state.time].filter(Boolean).join(" ")
 }
