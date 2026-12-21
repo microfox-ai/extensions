@@ -7,6 +7,16 @@ last release; see `.github/workflows/release-browse-hack-mcp.yml`). They show
 on Browse Hack's page on MediaMake and in `get_status` / `update_browse_hack`
 after an update.
 
+## 0.23.0
+
+- Comments, captions and posts on YouTube, Instagram and Facebook, with Browse Hack 0.27.0:
+  - YouTube: `youtube_list_comments` reads a video's comments (Top or Newest, with replies), each with its id, text, author, likes, reply count and whether it's yours; `youtube_post_comment` posts a comment or a reply, as the channel the profile uses or `channel`; `youtube_edit_comment` changes your own; `youtube_delete_comment` deletes your own (`confirmed: true`). They use youtube.com's own comment API from a background youtube.com tab, as the watch page does. A video's description is `youtube_update_details`, as before.
+  - Instagram: `instagram_list_comments`, `instagram_post_comment` (comment or reply), `instagram_edit_comment` (Instagram on the web can't edit a comment, so with `replace: true` it posts the new text and deletes the old one), `instagram_delete_comment` (`confirmed: true`) and `instagram_edit_caption`, through instagram.com's own web API from an instagram.com tab; `instagram_upload` makes a post or carousel from local files through Instagram's Create dialog and stops before Share unless `share: true`.
+  - Facebook: `facebook_list_comments`, `facebook_post_comment` (comment or reply), `facebook_edit_comment`, `facebook_delete_comment` (`confirmed: true`), `facebook_edit_post` (a post's text) and `facebook_upload` (photos or a video with text, stopping before Post unless `share: true`), as your profile or a Page you manage (`page`), through Facebook's own UI in a facebook.com tab brought forward while it works.
+  - Only comments by the signed-in account (or channel, or Page) can be edited or deleted; the tools say whose a comment is when it isn't yours.
+- `instagram_get_post` and `instagram_download` no longer fail with "Cannot access contents of the page" when the open Instagram tab was put to sleep by Chrome's Memory Saver.
+- `npm run test:live` runs every one of these against the real sites in a Chrome profile kept for testing, and cleans up what it posts (see `test-live/social.live.mjs`).
+
 ## 0.22.1
 
 - Uploads on monetised channels are fast again, with Browse Hack 0.26.1. The person's pace from 0.26.0 (pauses of seconds at every field and step) is gone: in a test on a monetised channel Studio took Monetisation and the Ad suitability rating at full speed, mid-upload, in 9 seconds, so the pauses only made each upload take minutes. A fill gets 5 minutes again.
