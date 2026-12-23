@@ -79,7 +79,9 @@ To tell profiles apart, give each one a name in the popup's **Settings → Profi
 | Pinterest | `pinterest_bulk_start`, `pinterest_bulk_stop`, `pinterest_bulk_status`, `pinterest_analyze_image`, `pinterest_save_analysis`, `pinterest_list_analyses` |
 | Google Images | `google_images_bulk_start`, `google_images_bulk_status`, `google_images_bulk_stop` |
 | YouTube | `youtube_get_video`, `youtube_download`, `youtube_list_downloads`, `youtube_cancel_download`, `youtube_clear_finished` |
-| Instagram | `instagram_get_post`, `instagram_download` |
+| Instagram | `instagram_get_post`, `instagram_download`, `instagram_list_comments`, `instagram_post_comment`, `instagram_edit_comment`, `instagram_delete_comment`, `instagram_edit_caption`, `instagram_upload` |
+| YouTube comments | `youtube_list_comments`, `youtube_post_comment`, `youtube_edit_comment`, `youtube_delete_comment` |
+| Facebook | `facebook_list_comments`, `facebook_post_comment`, `facebook_edit_comment`, `facebook_delete_comment`, `facebook_edit_post`, `facebook_upload` |
 | Overlays (Saver tab) | `saver_get`, `saver_set`, `saver_remove_rule`, `saver_reset` |
 | Suno | `suno_status`, `suno_list_workspaces`, `suno_list_songs`, `suno_get_songs`, `suno_create`, `suno_cover`, `suno_download`, `suno_list_generations`, `suno_rate`, `suno_list_presets`, `suno_save_preset`, `suno_batch_start`, `suno_batch_status`, `suno_batch_pause`, `suno_upload_track` |
 | Tripo (3D models) | `tripo_status`, `tripo_list_models`, `tripo_search_gallery`, `tripo_download`, `tripo_generate`, `tripo_job_status` |
@@ -116,6 +118,31 @@ Every tool needs the extension signed in to Mediamake (see [First-time setup](..
   - `youtube_delete_videos`: deletes videos or drafts forever. It takes `confirmed: true`, only after you said yes to the videos named.
 
   To put a new short on a day another short has: `youtube_list_content` with `emptyDays`, `youtube_move_schedule` the short on that day to an empty one, then upload the new one with `scheduleAt` on the day.
+
+
+### Comments, captions and posts (YouTube, Instagram, Facebook)
+
+Browse Hack 0.27.0. Each tool works as the account signed in to the Chrome profile: on YouTube the channel its YouTube uses (or `channel`, switched first as Studio's Switch account does), on Facebook your profile or a Page you manage (`page`, switched with Facebook's own profile switcher). Only your own comments can be edited or deleted; for anyone else's the tool says whose it is. Deletes take `confirmed: true`, only after the user said yes to the comment named.
+
+| | Read | Comment / reply | Edit a comment | Delete a comment | Description / caption | New post |
+| --- | --- | --- | --- | --- | --- | --- |
+| YouTube | `youtube_list_comments` | `youtube_post_comment` | `youtube_edit_comment` | `youtube_delete_comment` | `youtube_update_details` | `youtube_fill_uploads` |
+| Instagram | `instagram_list_comments` | `instagram_post_comment` | `instagram_edit_comment` | `instagram_delete_comment` | `instagram_edit_caption` | `instagram_upload` |
+| Facebook | `facebook_list_comments` | `facebook_post_comment` | `facebook_edit_comment` | `facebook_delete_comment` | `facebook_edit_post` | `facebook_upload` |
+
+- **YouTube** comments go through youtube.com's own comment API (`youtubei/v1/next` and `youtubei/v1/comment/*`), called from a background youtube.com tab with its sign-in, as the watch page calls it. YouTube can take a minute to list a new reply; editing or deleting one waits up to 90 seconds for it. Reading works signed out; `isMine` and every write need YouTube signed in. A comment id is what `youtube_list_comments` gives (a reply's is `<parent>.<reply>`), or a link with `&lc=`.
+- **Instagram** comments and captions go through instagram.com's own web API from an instagram.com tab (an open one, else one in the background). Instagram on the web has no comment editing, so `instagram_edit_comment` replaces the comment instead (posts the new text, deletes the old one), only with `replace: true`: the comment gets a new id and loses its likes and replies. `instagram_upload` fills Instagram's own Create dialog (one image or video, or a carousel of up to 10) in a tab brought forward, and stops on the caption step for you to click Share unless `share: true`.
+- **Facebook** has no API Browse Hack calls: every tool uses Facebook's own buttons (the comment box, a comment's "Edit or delete this", a post's "Actions for this post" → Edit post, the composer) in Browse Hack's own facebook.com tab, in front while it works and closed when done. Facebook doesn't save a post with its text cleared, so `facebook_edit_post` can change a text but not remove it. A failure leaves the tab open to show what Facebook said. `facebook_list_comments` switches the post to All comments. `facebook_upload` stops before Post unless `share: true`. Facebook's UI is read in English.
+- **Uploads** stream the local files to the extension in 1 MB pieces, as YouTube uploads do; they're held in the site's tab and handed to its own file input.
+- **Testing.** `npm run test:live` (in `mcp/`) runs each platform end to end against the real sites: list, post, reply, edit, check, delete, check, and changes a caption or post text and puts it back. It runs only in a Chrome profile whose name contains "test", through the Browse Hack server already running (as a peer, never as an installed MCP server), and skips a platform whose target isn't set:
+
+  ```bash
+  BROWSE_HACK_LIVE_PROFILE=browse-hack-test \
+  BROWSE_HACK_LIVE_YOUTUBE_VIDEO=https://youtu.be/<a video on the test channel> \
+  BROWSE_HACK_LIVE_INSTAGRAM_POST=https://www.instagram.com/p/<a post of the test account>/ \
+  BROWSE_HACK_LIVE_FACEBOOK_POST=https://www.facebook.com/<a post of the test account, with text on it> \
+  npm run test:live
+  ```
 
 - **MediaMake's media library.** When `~/.mediamake/config.json` names a library (`{ "library": { "root": "~/Downloads/_LIBRARY", "inbox": "~/Downloads/_INBOX" } }`), `youtube_download`, `instagram_download`, `pinterest_bulk_start`, `google_images_bulk_start`, `midjourney_download_images` and `tripo_download` save into the inbox (`_INBOX/youtube`, `_INBOX/instagram`, `_INBOX/pinterest/<date>-<search>`, `_INBOX/google-images/<date>-<search>`, `_INBOX/midjourney/<set or date>`, `_INBOX/tripo`) unless you pass a `folder`, and MediaMake's `media` CLI files them into the library from there. Each file gets a `<file>.source.json` beside it (`schema: "mediamake.source/v1"`, `tool`, `ref`, the link, title, author, prompt, height, fps, `downloadedAt`), and a Pinterest session writes `_session.json` into its folder when it stops: every page visited with its search, and every pin saved or skipped with the search it came from. Before downloading, the server asks the library's catalog (`<root>/.catalog/library.db`, read only, Node 22.5 or later) and the inbox: YouTube videos and Instagram items it already has come back as `alreadyHave` with their path, and Pinterest and Google Images skip their pins and images (a Google Images file's `ref` is the image's address, with the page it is on as `pageUrl` and the search as `query`). `force: true` downloads anyway; a YouTube `maxHeight` above the library copy's height does too. Without the config the tools work as before.
 - **Google AI Mode** answers are saved word for word: `google_ai_save_answers` asks each query at google.com/search?udm=50 in a background tab, waits for the answer to finish, and writes it to the file you name as Markdown (headings, lists, bold, links) with Google's cited sources at the end. The server writes the file itself, so the answer never passes through Claude. Queries run one at a time; `itemsFile` takes a long list. If a file comes out empty or holds the wrong part of the page, run one query with `saveHtml: true` and pass a CSS `selector`.

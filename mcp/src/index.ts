@@ -16,6 +16,23 @@ import { downloadMidjourneyImages, instagramDownload, startGoogleImagesBulk, sta
 import { saveGoogleAiAnswers } from "./googleAiAnswers.js"
 import { batchStatus, pauseBatch, startBatch } from "./midjourneyBatch.js"
 import { downloadExplore, exploreMidjourney, exploreMidjourneyStyles } from "./midjourneyExplore.js"
+import {
+  facebookDeleteComment,
+  facebookEditComment,
+  facebookEditPost,
+  facebookListComments,
+  facebookPostComment,
+  instagramDeleteComment,
+  instagramEditCaption,
+  instagramEditComment,
+  instagramListComments,
+  instagramPostComment,
+  uploadPost,
+  youtubeDeleteComment,
+  youtubeEditComment,
+  youtubeListComments,
+  youtubePostComment
+} from "./social.js"
 import { toSource } from "./sources.js"
 import { clipIdOf, coverSong, createSongs, downloadSongs, listSongs, rateSongs, sunoStatus } from "./suno.js"
 import { pauseSunoBatch, startSunoBatch, sunoBatchStatus } from "./sunoBatch.js"
@@ -63,6 +80,13 @@ const server = new McpServer(
       "youtube_update_details and youtube_set_thumbnail edit it, youtube_fill_drafts fills its Shorts drafts and " +
       "youtube_delete_videos deletes forever (only videos the user named, with confirmed: true). To put a short on a day " +
       "another short has, move that one first (youtube_move_schedule to an empty day), then upload with scheduleAt. " +
+      "Comments, captions and posts: youtube_, instagram_ and facebook_ list_comments, post_comment (a comment or a reply), " +
+      "edit_comment and delete_comment work as the account signed in to the Chrome profile (YouTube: the channel it uses or " +
+      "`channel`; Facebook: the profile or a Page given as `page`); only that account's own comments can be edited or deleted, " +
+      "and deletes need confirmed: true after the user said yes to the comment named. Post comments only with text the user " +
+      "asked to post. instagram_edit_caption and facebook_edit_post change a post's text (YouTube's description is " +
+      "youtube_update_details). instagram_upload and facebook_upload fill the site's own dialog from local files and stop " +
+      "before Share/Post unless share: true, which is only for when the user asked for it to be posted. " +
       "Suno: suno_create and suno_cover fill Suno's own Create form and click Create in Browse Hack's Suno tab (each Create " +
       "makes two songs and spends credits; check suno_status and agree batches with the user). If Suno shows a captcha, the user " +
       "clears it in the tab: never try to solve one. Takes are recorded in MediaMake cloud under the channel's project " +
@@ -1541,6 +1565,199 @@ server.registerTool(
       return { isError: true, content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }] }
     }
   }
+)
+
+// --- Comments, captions and posts on YouTube, Instagram and Facebook ---
+
+function confirmedTool(name: string, description: string, inputSchema: Shape, run: (params: Params) => Promise<unknown>) {
+  server.registerTool(
+    name,
+    { description, inputSchema, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true } },
+    async (params: Params) => {
+      try {
+        return { content: text(await run(params)) }
+      } catch (error) {
+        return { isError: true, content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }] }
+      }
+    }
+  )
+}
+
+const confirmedArg = z.literal(true).describe("true, once the user said yes to deleting this comment")
+const listLimit = z.number().int().min(1).max(500).optional().describe("Most top-level comments to return (default 20)")
+const mineOnlyArg = z.boolean().optional().describe("Only comments (or threads with replies) written by the signed-in account")
+const ytVideoArg = z.string().describe("The video: a YouTube link (watch, youtu.be, Shorts, Studio) or its 11-character id")
+const ytChannelArg = z
+  .string()
+  .optional()
+  .describe("Act as this channel (@handle, name or UC… id): switches this Chrome profile's YouTube to it first, as Studio's Switch account does")
+const igPostArg = z.string().describe("The post or reel link (instagram.com/p/… or /reel/…)")
+const fbPostArg = z.string().describe("A link to one Facebook post, video, reel or photo (its timestamp's link, or Share → Copy link)")
+const fbPageArg = z
+  .string()
+  .optional()
+  .describe("Act as this Facebook Page you manage (its name or link), switching profiles first. Without it: whichever profile Facebook is using now")
+const ownNote = "Only comments written by the account (or channel) this Chrome profile is signed in as can be changed."
+
+localTool(
+  "youtube_list_comments",
+  "Reads a YouTube video's comments as its watch page shows them (Top or Newest): each comment's commentId, text, author, " +
+    "whether it's yours (isMine) or the video's creator's, likes, reply count and age, and up to `replies` replies under each. " +
+    "Read through youtube.com's own API in a background tab of this Chrome profile; works signed out too, but isMine needs sign-in.",
+  {
+    video: ytVideoArg,
+    sort: z.enum(["top", "newest"]).optional().describe("Top (default) or Newest first"),
+    limit: listLimit,
+    replies: z.number().int().min(0).max(100).optional().describe("Replies to read under each comment (default 0)"),
+    mineOnly: mineOnlyArg
+  },
+  (params) => youtubeListComments(bridge, params as Parameters<typeof youtubeListComments>[1]),
+  true
+)
+localTool(
+  "youtube_post_comment",
+  "Posts a comment on a YouTube video, or a reply to one of its comments (replyTo), as the channel this Chrome profile's " +
+    "YouTube is using (or `channel`). Posting is public: use it only for text the user asked to post. Returns the new commentId and its link.",
+  {
+    video: ytVideoArg,
+    text: z.string().describe("The comment (10,000 characters at most)"),
+    replyTo: z.string().optional().describe("A commentId (or a link with &lc=) to reply to"),
+    channel: ytChannelArg
+  },
+  (params) => youtubePostComment(bridge, params as Parameters<typeof youtubePostComment>[1])
+)
+localTool(
+  "youtube_edit_comment",
+  "Changes the text of one of your comments or replies on a YouTube video. " + ownNote + " Returns the text before and after.",
+  { video: ytVideoArg, commentId: z.string().describe("The comment's id, from youtube_list_comments or youtube_post_comment"), text: z.string(), channel: ytChannelArg },
+  (params) => youtubeEditComment(bridge, params as Parameters<typeof youtubeEditComment>[1])
+)
+confirmedTool(
+  "youtube_delete_comment",
+  "Deletes one of your comments or replies on a YouTube video. It can't be undone: tell the user which comment (its text) " +
+    "will go and get their yes, then pass confirmed: true. " + ownNote,
+  { video: ytVideoArg, commentId: z.string(), channel: ytChannelArg, confirmed: confirmedArg },
+  (params) => youtubeDeleteComment(bridge, params as Parameters<typeof youtubeDeleteComment>[1])
+)
+
+localTool(
+  "instagram_list_comments",
+  "Reads an Instagram post's or reel's comments, newest first as Instagram sends them: each comment's commentId, text, " +
+    "author, whether it's yours (isMine), likes, reply count and time, and up to `replies` replies under each. Needs Instagram " +
+    "signed in in this Chrome profile.",
+  {
+    url: igPostArg,
+    limit: listLimit,
+    replies: z.number().int().min(0).max(100).optional().describe("Replies to read under each comment (default 0)"),
+    mineOnly: mineOnlyArg
+  },
+  (params) => instagramListComments(bridge, params as Parameters<typeof instagramListComments>[1]),
+  true
+)
+localTool(
+  "instagram_post_comment",
+  "Posts a comment on an Instagram post or reel, or a reply to one of its comments (replyTo), as the account this Chrome " +
+    "profile is signed in to. Posting is public: use it only for text the user asked to post. Returns the new commentId.",
+  {
+    url: igPostArg,
+    text: z.string().describe("The comment (2,200 characters at most)"),
+    replyTo: z.string().optional().describe("A commentId to reply to")
+  },
+  (params) => instagramPostComment(bridge, params as Parameters<typeof instagramPostComment>[1])
+)
+localTool(
+  "instagram_edit_comment",
+  "Changes one of your comments on an Instagram post. Instagram on the web has no comment editing, so this replaces it: posts the " +
+    "new text (in the same thread) and deletes the old comment. It gets a new id and date, and loses its likes and any replies " +
+    "under it: tell the user that, get their yes, then pass replace: true. " + ownNote,
+  {
+    url: igPostArg,
+    commentId: z.string(),
+    text: z.string(),
+    replace: z.boolean().optional().describe("true once the user agreed to replace the comment (its likes and replies are lost)")
+  },
+  (params) => instagramEditComment(bridge, params as Parameters<typeof instagramEditComment>[1])
+)
+confirmedTool(
+  "instagram_delete_comment",
+  "Deletes one of your comments on an Instagram post. It can't be undone: tell the user which comment (its text) will go and " +
+    "get their yes, then pass confirmed: true. " + ownNote,
+  { url: igPostArg, commentId: z.string(), confirmed: confirmedArg },
+  (params) => instagramDeleteComment(bridge, params as Parameters<typeof instagramDeleteComment>[1])
+)
+localTool(
+  "instagram_edit_caption",
+  "Replaces the caption of one of your Instagram posts or reels (2,200 characters, 30 hashtags and 20 @mentions at most; an " +
+    "empty caption clears it). Reads the post back and returns the caption before and after.",
+  { url: igPostArg, caption: z.string() },
+  (params) => instagramEditCaption(bridge, params as Parameters<typeof instagramEditCaption>[1])
+)
+localTool(
+  "instagram_upload",
+  "Makes an Instagram post from local files through instagram.com's own Create dialog: one image or video, or a carousel of up " +
+    "to 10, with a caption. It fills the dialog and stops before Share for the user to look at and click, unless share is true. " +
+    "Set share true only when the user asked in this conversation for it to be posted. Returns the post's link once shared.",
+  {
+    files: z.array(z.string()).min(1).max(10).describe("Absolute paths of JPG, PNG, MP4 or MOV files, in order"),
+    caption: z.string().optional(),
+    share: z.boolean().optional().describe("Click Share. Default false")
+  },
+  ({ files, caption, share }) => uploadPost(bridge, "instagram", { files, text: caption, share })
+)
+
+localTool(
+  "facebook_list_comments",
+  "Reads a Facebook post's comments as its page shows them (Most relevant first; replies with replies: true): each comment's " +
+    "commentId, text, author, whether it's yours (isMine), its age and link. Needs Facebook signed in in this Chrome profile.",
+  {
+    post: fbPostArg,
+    limit: z.number().int().min(1).max(200).optional().describe("Most comments to return (default 20)"),
+    replies: z.boolean().optional().describe("Also open and read replies"),
+    mineOnly: mineOnlyArg,
+    page: fbPageArg
+  },
+  (params) => facebookListComments(bridge, params as Parameters<typeof facebookListComments>[1]),
+  true
+)
+localTool(
+  "facebook_post_comment",
+  "Posts a comment on a Facebook post, or a reply to one of its comments (replyTo), as your profile or a Page you manage " +
+    "(page). Posting is public: use it only for text the user asked to post. Returns the new comment's id and link.",
+  { post: fbPostArg, text: z.string().describe("The comment (8,000 characters at most)"), replyTo: z.string().optional(), page: fbPageArg },
+  (params) => facebookPostComment(bridge, params as Parameters<typeof facebookPostComment>[1])
+)
+localTool(
+  "facebook_edit_comment",
+  "Changes the text of one of your comments on a Facebook post (Edit in the comment's menu). " + ownNote,
+  { post: fbPostArg, commentId: z.string(), text: z.string(), page: fbPageArg },
+  (params) => facebookEditComment(bridge, params as Parameters<typeof facebookEditComment>[1])
+)
+confirmedTool(
+  "facebook_delete_comment",
+  "Deletes one of your comments on a Facebook post. It can't be undone: tell the user which comment (its text) will go and get " +
+    "their yes, then pass confirmed: true. " + ownNote,
+  { post: fbPostArg, commentId: z.string(), page: fbPageArg, confirmed: confirmedArg },
+  (params) => facebookDeleteComment(bridge, params as Parameters<typeof facebookDeleteComment>[1])
+)
+localTool(
+  "facebook_edit_post",
+  "Changes the text (description) of one of your Facebook posts, videos or reels, or a Page's, through the post's Edit post " +
+    "dialog, then Save. The text can't be cleared (Facebook won't save that), so text given to a post that had none can only be changed, not removed: say so first. Returns the text before and after.",
+  { post: fbPostArg, text: z.string(), page: fbPageArg },
+  (params) => facebookEditPost(bridge, params as Parameters<typeof facebookEditPost>[1])
+)
+localTool(
+  "facebook_upload",
+  "Makes a Facebook post from local files (photos, or a video) with text, through facebook.com's own composer, as your profile " +
+    "or a Page you manage. It fills the composer and stops before Post for the user to look at and click, unless share is true. " +
+    "Set share true only when the user asked in this conversation for it to be posted. Returns the post's link once shared.",
+  {
+    files: z.array(z.string()).min(1).max(20).describe("Absolute paths of JPG, PNG, GIF, WEBP, MP4, MOV or M4V files"),
+    text: z.string().optional().describe("The post's text"),
+    page: fbPageArg,
+    share: z.boolean().optional().describe("Click Post. Default false")
+  },
+  ({ files, text: postText, page, share }) => uploadPost(bridge, "facebook", { files, text: postText, page, share })
 )
 
 // --- Midjourney Explore ---

@@ -94,6 +94,11 @@ import { useWindowLifter } from "./studioFront"
 import { windowLifter } from "./windowLift"
 import { fillDraftsForMcp } from "./studioJobs"
 import { youtubeStudioCommands } from "./youtubeUploadBridge"
+import { facebookCommands } from "./social/facebook"
+import { instagramSocialCommands } from "./social/instagramSocial"
+import { instagramUploadCommands } from "./social/instagramUpload"
+import { pageFileCommands } from "./social/pageFiles"
+import { youtubeCommentCommands } from "./social/youtubeComments"
 import { googleAiAnswer } from "./googleAiAnswer"
 import { closeOpenedTabs, forgetOpenedTab, openTab, openTabForClaude, waitForTabLoad } from "./tabs"
 import { buildOptions, parseVideoId, type YtMode, type YtVideo } from "./youtube"
@@ -897,7 +902,12 @@ const commands: Record<string, (params: any) => Promise<unknown>> = {
     }),
   ...sunoCommands,
   ...tripoCommands,
-  ...phraslyCommands
+  ...phraslyCommands,
+  ...youtubeCommentCommands,
+  ...instagramSocialCommands,
+  ...instagramUploadCommands,
+  ...facebookCommands,
+  ...pageFileCommands
 }
 
 // --- Connection ---

@@ -30,8 +30,10 @@ async function pageTabFor(tabId?: number, openIfMissing = false) {
       ? await chrome.tabs.get(tabId).catch(() => undefined)
       : undefined
   if (isInstagramTab(requested)) return requested!
+  // Not a tab Chrome's Memory Saver unloaded: it has no page to work in.
   const [other] = await chrome.tabs.query({
-    url: ["https://www.instagram.com/*", "https://instagram.com/*"]
+    url: ["https://www.instagram.com/*", "https://instagram.com/*"],
+    discarded: false
   })
   if (other) return other
   if (openIfMissing) return openTab("https://www.instagram.com/", false)
