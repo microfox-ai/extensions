@@ -15,6 +15,20 @@ async function handle(request: any) {
       blobs.set(blobUrl, blob)
       return { success: true, blobUrl, ext: file.ext, mime: file.mime, size: blob.size }
     }
+    case "urlToBlobUrl": {
+      // A file a host serves to the extension's fetch but not to Chrome's
+      // download manager (Midjourney's CDN): see lib/blobDownload.ts.
+      const resp = await fetch(request.url, { cache: "no-store" })
+      const name = String(request.url).split("?")[0]
+      if (!resp.ok) throw new Error(`Couldn't load the file (${resp.status}): ${name}`)
+      const blob = await resp.blob()
+      if (request.type && !blob.type.startsWith(`${request.type}/`)) {
+        throw new Error(`Not ${request.type === "image" ? "an image" : `a ${request.type}`}: ${name}`)
+      }
+      const blobUrl = URL.createObjectURL(blob)
+      blobs.set(blobUrl, blob)
+      return { success: true, blobUrl, mime: blob.type, size: blob.size }
+    }
     case "uploadBlob": {
       const blob = blobs.get(request.blobUrl)
       if (!blob) throw new Error("Video data is no longer available.")
