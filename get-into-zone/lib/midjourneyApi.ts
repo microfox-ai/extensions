@@ -8,7 +8,9 @@
 // Outcrop leaves the new margin empty. Repaint leaves holes where the user
 // brushed; that brush step happens in a Chrome tab, not here.
 
+import { saveFetched } from "./blobDownload"
 import { downloadFile } from "./downloads"
+import { callOffscreen, withOffscreen } from "./pinterestVideoBackground"
 import { openTab } from "./tabs"
 
 const MJ_ORIGIN = "https://www.midjourney.com"
@@ -855,7 +857,9 @@ const hasMidjourneyTab = async () =>
  * with a name, <name>-<index>.png (replacing an earlier copy, so a retried
  * download doesn't leave "(1)" files). Each one is saved only once the CDN
  * serves it, and one at a time: starting a download right after one that
- * failed has stopped the extension's service worker. withPrompt also returns
+ * failed has stopped the extension's service worker. The extension fetches
+ * each file itself and Chrome saves those bytes: the CDN answers Chrome's
+ * download manager with 403 (lib/blobDownload.ts). withPrompt also returns
  * the job's prompt (for the media library's sidecars), read from an open
  * midjourney.com tab; none is opened just for that. video saves a video job's
  * clips instead, as .mp4 (Explore's videos: the MCP server knows which jobs
@@ -882,16 +886,29 @@ export async function downloadImages(params: {
   const folder = (params.folder || "midjourney").replace(/^\/+|\/+$/g, "")
   const name = params.name?.replace(/[\\/:*?"<>|]+/g, "-").trim()
   const deadline = Date.now() + READY_WAIT_MS
-  const files = []
+  const files: string[] = []
   const ext = params.video ? "mp4" : "png"
-  for (const index of indexes) {
-    const downloadId = await downloadFile({
-      url: await readyResultUrl(params.jobId, index, deadline, Boolean(params.video)),
-      filename: name ? `${folder}/${name}-${index}.${ext}` : `${folder}/${params.jobId}_${index}.${ext}`,
-      conflictAction: name ? "overwrite" : "uniquify",
-      saveAs: false
-    })
-    files.push(await downloadFinished(downloadId))
-  }
+  const type = params.video ? "video" : "image"
+  await withOffscreen(async () => {
+    for (const index of indexes) {
+      files.push(
+        await saveFetched(
+          {
+            url: await readyResultUrl(params.jobId, index, deadline, Boolean(params.video)),
+            filename: name ? `${folder}/${name}-${index}.${ext}` : `${folder}/${params.jobId}_${index}.${ext}`,
+            conflictAction: name ? "overwrite" : "uniquify",
+            saveAs: false
+          },
+          {
+            toBlobUrl: async (url) =>
+              (await callOffscreen<{ blobUrl: string }>({ action: "urlToBlobUrl", url, type })).blobUrl,
+            revoke: (blobUrl) => callOffscreen({ action: "revokeBlobUrl", blobUrl }),
+            download: downloadFile,
+            finished: downloadFinished
+          }
+        )
+      )
+    }
+  })
   return { files, indexes, ...(job?.fullCommand ? { prompt: job.fullCommand } : {}) }
 }
