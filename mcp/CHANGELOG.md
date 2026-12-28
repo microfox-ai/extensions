@@ -7,6 +7,11 @@ last release; see `.github/workflows/release-browse-hack-mcp.yml`). They show
 on Browse Hack's page on MediaMake and in `get_status` / `update_browse_hack`
 after an update.
 
+## 0.23.1
+
+- The Chrome profile picked with `use_profile` is kept for the Claude session, not for one run of this server. The Claude app starts a new copy of the server when a session is resumed (the next day, or after the app restarts), and that copy asked which profile to use all over again, sometimes twice in a day. The pick is now saved under the session's id (`~/.mediamake/browse-hack-sessions.json`: profile ids and labels only, forgotten after 30 days) and used again by the next copy. If that profile isn't connected, tools wait for it and then ask, as before; they never switch to another profile by themselves. Where the app names no session (Claude Desktop's chat), nothing changes.
+- With Browse Hack 0.27.2, `youtube_set_thumbnail`, `youtube_update_details` and `youtube_fill_uploads` no longer report "Studio refused the thumbnail …: it showed no reason" for a thumbnail Studio took. On a video's page that false refusal also made the save go ahead before the upload had finished, so the old thumbnail stayed. A thumbnail Studio really refuses is reported with Studio's own words ("File is corrupted"), and `youtube_set_thumbnail` now answers `ok: false` and saves nothing when the thumbnail didn't go in, instead of "Saved.".
+
 ## 0.23.0
 
 - Comments, captions and posts on YouTube, Instagram and Facebook, with Browse Hack 0.27.0:

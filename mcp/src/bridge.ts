@@ -89,6 +89,12 @@ const chooseMessage = (profiles: Profile[]) =>
   "\nAsk the user which profile to use for this session, naming each by its email (list_profiles shows each one's open tab), " +
   "then call use_profile with the email they pick and retry. Don't pick one yourself."
 
+/** Where a session's pick is kept between copies of this server. */
+export interface PickMemory {
+  get(): { profileId: string; label: string } | undefined
+  set(profileId: string, label: string): void
+}
+
 export class Bridge {
   private mode: "hub" | "peer" | null = null
   private starting?: Promise<void>
@@ -106,7 +112,9 @@ export class Bridge {
     private port: number,
     private extensionId?: string,
     /** Methods the extension may call on this server when it is the hub. */
-    private served: Served = {}
+    private served: Served = {},
+    /** The session's pick on disk, so a restarted server doesn't ask again (sessionProfile.ts). */
+    private memory?: PickMemory
   ) {}
 
   /** Calls a method on the extension (see get-into-zone/lib/mcpBridge.ts). */
@@ -146,6 +154,13 @@ export class Bridge {
   private async target() {
     if (this.chosen) return this.chosen.id
     const profiles = await this.connectedProfiles()
+    // The profile this session picked before the app restarted this server. When it isn't connected
+    // the call still goes to it, never to another profile: the hub waits for it, then says it is missing.
+    const remembered = this.memory?.get()
+    if (remembered) {
+      this.chosen = profiles.find((profile) => profile.id === remembered.profileId)
+      return remembered.profileId
+    }
     if (profiles.length > 1) throw new Error(chooseMessage(profiles))
     return undefined
   }
@@ -178,6 +193,7 @@ export class Bridge {
       )
     }
     this.chosen = match
+    this.memory?.set(match.id, match.label)
     return { using: match, note: "Every tool in this session now runs in this Chrome profile only." }
   }
 
