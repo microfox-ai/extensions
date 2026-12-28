@@ -12,6 +12,7 @@ import {
 } from "../lib/youtubeUpload"
 import { readVisibility, scheduleShown, studioDay, timeLike, timeMinutes, visibilityLine } from "../lib/youtubeSchedule"
 import type { StudioShort } from "../lib/youtubeShorts"
+import { thumbnailOnly, thumbnailProblem, thumbnailRefused, uploadErrorMessage, type ThumbnailEvents } from "../lib/youtubeThumbnail"
 
 // YouTube Studio: lists the channels in the account menu, switches between
 // them, and fills the upload dialog from info.json: Details, Monetisation, Ad
@@ -588,39 +589,37 @@ async function uploadImage(uploader: HTMLElement, file: File): Promise<string | 
   const input = uploader.querySelector<HTMLInputElement>("input#file-loader")
   if (!input) return `There's no file input for the thumbnail ${file.name}.`
   const editor = uploader.closest<HTMLElement>("ytcp-video-custom-still-editor")
-  let started = false
-  let failed = false
-  const onStart = () => (started = true)
-  const onFail = () => (failed = true)
-  const onStartAt = () => thumbnailStarts.push(Date.now())
+  const seen: ThumbnailEvents = { started: false, reverted: false, messages: [] }
+  const onStart = () => {
+    seen.started = true
+    thumbnailStarts.push(Date.now())
+  }
+  const onRevert = () => (seen.reverted = true)
+  // Studio fires this with no message at the start of every upload, to clear the last error: only one
+  // that says something is a refusal.
+  const onError = (event: Event) => {
+    const said = uploadErrorMessage((event as CustomEvent).detail)
+    if (said) seen.messages.push(said)
+  }
   uploader.addEventListener("upload-started", onStart)
-  uploader.addEventListener("upload-started", onStartAt, { once: true })
-  uploader.addEventListener("upload-reverted", onFail)
-  editor?.addEventListener("custom-still-upload-error", onFail)
+  uploader.addEventListener("upload-reverted", onRevert)
+  editor?.addEventListener("custom-still-upload-error", onError)
   try {
     // Set from the isolated world, the file previews but its upload fails; set from the page it goes up.
     const set = await askPage("set-file", input, { file })
     // No page script (a tab opened before Browse Hack was updated): set it from here.
     if (!set?.ok) setFile(input, file)
-    await waitFor(() => started || failed, 8000)
-    if (started && !failed) await waitFor(() => failed, 5000)
+    await waitFor(() => seen.started || thumbnailRefused(seen), 8000)
+    if (seen.started && !thumbnailRefused(seen)) await waitFor(() => thumbnailRefused(seen), 5000)
   } finally {
     uploader.removeEventListener("upload-started", onStart)
-    uploader.removeEventListener("upload-started", onStartAt)
-    uploader.removeEventListener("upload-reverted", onFail)
-    editor?.removeEventListener("custom-still-upload-error", onFail)
+    uploader.removeEventListener("upload-reverted", onRevert)
+    editor?.removeEventListener("custom-still-upload-error", onError)
   }
-  if (failed) {
-    const said = editor ? ((await askPage("read-errors", editor))?.errors as string[] | undefined)?.join(" ") : ""
-    return `Studio refused the thumbnail ${file.name}: ${said || thumbnailError() || "it showed no reason"}.`
-  }
-  if (!started) {
-    return (
-      `Studio didn't take the thumbnail ${file.name}. Custom thumbnails need a phone-verified channel ` +
-      "(youtube.com/verify while on this channel)."
-    )
-  }
-  return null
+  // The editor's own error text, which only the page can read: it is empty after an upload Studio took.
+  const errors = editor ? ((await askPage("read-errors", editor))?.errors as string[] | undefined) : undefined
+  if (errors?.length) seen.messages.push(...errors)
+  return thumbnailProblem(file.name, seen, thumbnailRefused(seen) ? thumbnailError() : "")
 }
 
 /** The video's own thumbnail. Custom thumbnails need a phone-verified channel. */
@@ -1455,6 +1454,10 @@ async function editDetails(info: YoutubeUploadInfo, fields: EditableField[], thu
     await waitForThumbnails(warnings)
   } finally {
     formRoot = null
+  }
+  // A thumbnail was all that was asked for and it didn't go in: nothing to save, and "Saved." would be wrong.
+  if (thumbnailOnly(fields, !!thumbnail) && !filled.some((line) => line.startsWith("Thumbnail:"))) {
+    return { ok: false, message: "The thumbnail wasn't set, so nothing was saved; the tab is left open to check.", warnings, filled }
   }
   const { saved, problem } = await savePage()
   if (problem) return { ok: false, message: problem, warnings, filled }
