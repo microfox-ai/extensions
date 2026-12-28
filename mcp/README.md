@@ -64,6 +64,7 @@ The extension can also be connected from several Chrome profiles (accounts) at o
 - With one profile connected, every tool uses it.
 - With two or more connected, tools refuse to run until the session picks one. Claude asks you which profile to use, naming each by its Google account email rather than a number (`list_profiles` shows each one's email, name, open tab count and active tab), then calls `use_profile` with your answer. From then on every tool in that session, `list_tabs` included, runs in that profile only. Another Claude session can pick a different one.
 - If the chosen profile disconnects, tools wait up to 35 seconds for it to come back, then ask whether to switch.
+- The pick belongs to the Claude session: when the Claude app starts a new copy of this server for the same session (it does when a session is resumed), that copy uses the same profile without asking again. Picks are kept in `~/.mediamake/browse-hack-sessions.json` (profile ids and labels only) for 30 days.
 
 To tell profiles apart, give each one a name in the popup's **Settings → Profile name** (otherwise Claude shows the profile's Google account). The extension asks for the `identity.email` permission to read that account.
 

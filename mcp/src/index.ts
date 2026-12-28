@@ -9,6 +9,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod"
 
 import { Bridge } from "./bridge.js"
+import { SessionProfiles, sessionKey } from "./sessionProfile.js"
 import { fillDistrokidReleases, recordDistrokidPacks, savedDistrokidReleases } from "./distrokid.js"
 import { bulkUploadShorts, fillYoutubeUploads } from "./youtubeUpload.js"
 import { deleteVideos, fillDrafts, getDetails, listContent, moveSchedule, setVisibility, updateDetails } from "./youtubeVideos.js"
@@ -53,7 +54,7 @@ import { windowMethods } from "./windowLift.js"
 // GET_INTO_ZONE_* are the names from before the rename to Browse Hack.
 const env = (name: string) => process.env[`BROWSE_HACK_${name}`] || process.env[`GET_INTO_ZONE_${name}`]
 const PORT = Number(env("PORT")) || 17892
-const bridge = new Bridge(PORT, env("EXTENSION_ID") || undefined, windowMethods())
+const bridge = new Bridge(PORT, env("EXTENSION_ID") || undefined, windowMethods(), new SessionProfiles(sessionKey()))
 const VERSION = serverVersion()
 const updater = new Updater({
   bridge: {
