@@ -10,6 +10,7 @@ import { initYouTubeBackground } from "./lib/youtubeBackground"
 import { initPinterestVideoDownloads } from "./lib/pinterestVideoDownload"
 import { initInstagramBackground } from "./lib/instagramBackground"
 import { normalizeTags, queueSparkboardIndex } from "./lib/mediamake"
+import { initSaveProject, saveOrAskForProject, type SaveDeps } from "./lib/saveProject"
 import {
   authorizedFetch,
   initMediamakeAuth,
@@ -33,6 +34,14 @@ initInstagramBackground()
 initSunoDownloads()
 initTripoDownloads()
 initPhraslyBridge()
+
+// On-page saves go to the project picked in Settings; with none picked they are
+// held while the popup asks for one (lib/saveProject).
+const saveDeps: SaveDeps = {
+  queue: (request) => queueSparkboardIndex(request),
+  notifyTab: (tabId, message) => chrome.tabs.sendMessage(tabId, message)
+}
+initSaveProject(saveDeps)
 
 const QUEUE_REQUEST_RATE_LIMIT_MS = 3000
 
@@ -425,7 +434,7 @@ const handleMessage = (
     )
     return true
   } else if (request.action === "queueSparkboardIndex") {
-    queueSparkboardIndex(request).then(sendResponse)
+    saveOrAskForProject(request, sender.tab?.id, saveDeps).then(sendResponse)
     return true
   } else if (request.action === "scrapeMidjourney") {
     chrome.tabs.query(

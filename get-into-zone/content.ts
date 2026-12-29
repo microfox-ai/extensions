@@ -85,6 +85,19 @@ chrome.runtime.onMessage.addListener((request) => {
   ) {
     saverWindowId = request.windowId
     applySaverRules()
+  } else if (
+    request?.action === "pendingSaveResult" &&
+    typeof request.pendingId === "string"
+  ) {
+    const done = pendingSaveWaiters.get(request.pendingId)
+    if (!done) return
+    pendingSaveWaiters.delete(request.pendingId)
+    done(
+      request.success === true,
+      request.success === true
+        ? "Saved to the project you picked."
+        : request.message || "Could not save to that project."
+    )
   }
 })
 
@@ -241,6 +254,11 @@ function setPinterestButtonState(
   button.style.cursor = disabled ? "default" : "pointer"
 }
 
+// Saves held in the background until a project is picked in the popup
+// (lib/saveProject): the page hears how each went in a "pendingSaveResult".
+const pendingSaveWaiters = new Map<string, (ok: boolean, message: string) => void>()
+const PENDING_SAVE_WAIT_MS = 10 * 60_000
+
 function queueSparkboardUpload(
   payload: {
     sourceUrl: string
@@ -248,7 +266,8 @@ function queueSparkboardUpload(
     tags: string[]
     metadata: Record<string, unknown>
   },
-  onDone: (ok: boolean, message: string) => void
+  onDone: (ok: boolean, message: string) => void,
+  onNeedsProject?: (message: string) => void
 ) {
   chrome.runtime.sendMessage(
     {
@@ -266,6 +285,18 @@ function queueSparkboardUpload(
       generateKeywords: false
     },
     (response) => {
+      if (response?.needsProject && typeof response.pendingId === "string") {
+        // No project picked yet: the popup opened on Settings, and this save
+        // goes through when one is picked there.
+        const pendingId = response.pendingId
+        pendingSaveWaiters.set(pendingId, onDone)
+        onNeedsProject?.(response.message || "Pick a project in the Browse Hack popup.")
+        window.setTimeout(() => {
+          if (!pendingSaveWaiters.delete(pendingId)) return
+          onDone(false, "No project was picked, so this was not saved.")
+        }, PENDING_SAVE_WAIT_MS)
+        return
+      }
       if (!response?.success) {
         onDone(false, response?.message || "Failed to queue sparkboard worker.")
         return
@@ -340,6 +371,14 @@ function handlePinterestUpload(
           })
           setPinterestButtonState(withAiButton, "Save + AI", false)
           setPinterestButtonState(noAiButton, "Save (No AI)", false)
+        },
+        (message) => {
+          renderPinterestPanel(mediaElement, "loading", {
+            title: "Pick a project to save to",
+            description: message
+          })
+          setPinterestButtonState(withAiButton, "Pick a project…", true)
+          setPinterestButtonState(noAiButton, "Pick a project…", true)
         }
       )
     }
