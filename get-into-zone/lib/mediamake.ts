@@ -1,4 +1,5 @@
 import { authorizedFetch, mediamakeEndpoint } from "./mediamakeAuth"
+import { pickedProject } from "./saveProject"
 
 export const normalizeTags = (input: unknown): string[] => {
   if (Array.isArray(input)) {
@@ -82,14 +83,9 @@ export async function queueSparkboardIndex(
 ): Promise<MediamakeResult> {
   const { result, baseUrl } = await loadConfig()
 
+  // The project picked in Settings, else the one the caller named.
   const projectId =
-    typeof result.selectedProjectId === "string" &&
-    result.selectedProjectId.trim().length > 0
-      ? result.selectedProjectId.trim()
-      : typeof request.projectId === "string" &&
-        request.projectId.trim().length > 0
-      ? request.projectId.trim()
-      : undefined
+    pickedProject(result.selectedProjectId) ?? pickedProject(request.projectId)
 
   const tags = normalizeTags(request.tags)
   const input = {

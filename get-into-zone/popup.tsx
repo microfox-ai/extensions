@@ -16,6 +16,7 @@ import { StudioTab } from "./componenets/StudioTab"
 import { SignInScreen, useAuthState } from "./componenets/SignInScreen"
 import { isGoogleImagesUrl } from "./lib/googleImages"
 import { isPinterestHost } from "./lib/saverRules"
+import { readPopupIntent } from "./lib/saveProject"
 
 type MainTab =
   | "midjourney"
@@ -96,19 +97,27 @@ function IndexPopup() {
   const visibleTabs = TABS.filter((tab) => !tab.hidden)
   const ActiveComponent = TABS.find((tab) => tab.id === activeTab)!.component
 
-  // Opened on a Google Images search or on Pinterest, the popup starts on that
-  // tab, where its bulk download is.
+  // Opened by an on-page Save that has no project to save to, the popup starts
+  // on Settings, where the project is picked. Otherwise, opened on a Google
+  // Images search or on Pinterest, it starts on that tab, where its bulk
+  // download is.
   useEffect(() => {
-    chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
-      const url = tab?.url ?? ""
-      if (isGoogleImagesUrl(url)) setActiveTab("googleImages")
-      else {
-        try {
-          if (isPinterestHost(new URL(url).hostname)) setActiveTab("pinterest")
-        } catch {
-          // Not a web page.
-        }
+    readPopupIntent().then((intent) => {
+      if (intent?.tab === "settings") {
+        setActiveTab("settings")
+        return
       }
+      chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
+        const url = tab?.url ?? ""
+        if (isGoogleImagesUrl(url)) setActiveTab("googleImages")
+        else {
+          try {
+            if (isPinterestHost(new URL(url).hostname)) setActiveTab("pinterest")
+          } catch {
+            // Not a web page.
+          }
+        }
+      })
     })
   }, [])
 
