@@ -156,7 +156,7 @@ These call midjourney.com's own API from a midjourney.com tab (one opens in the 
 | --- | --- | --- |
 | `midjourney_outcrop` | Puts an image in a bigger frame (`aspectRatio`, `anchor`, `scale`) and fills the rest | Editor → Move → aspect ratio → Submit edit |
 | `midjourney_repaint` | Opens a brush tab. The user erases the parts to change, then clicks Repaint. Call `midjourney_repaint_status` after telling them | Editor → Erase → Submit edit |
-| `midjourney_generate` | New images, optionally with `imagePrompts`, `styleReferences` (`--sref`), `omniReferences` (`--oref`) or an `editImage` to restyle (`--edit`) | Create page, images dropped in the prompt bar |
+| `midjourney_generate` | New images, optionally from your images, each in a role: `editImages` (up to 4, `--edit`), `imagePrompts` with `imageWeight` (`--iw`), `styleReferences` with a `percent` each and `styleWeight` (`--sref`, `--sw`), or `omniReferences` (`--oref`, V7) | Create page: the Attachments menu (Edit with prompt, Use for inspiration) and the Styles menu |
 | `midjourney_vary` | Four variations of one result image (`strength` subtle or strong) | Vary (Subtle) / Vary (Strong) |
 | `midjourney_upscale` | One result image at twice the size (`kind` subtle or creative) | Upscale (Subtle) / Upscale (Creative) |
 | `midjourney_pan` | Extends one result image by half its width or height (`direction`) | Pan ← → ↑ ↓ |
@@ -167,6 +167,16 @@ These call midjourney.com's own API from a midjourney.com tab (one opens in the 
 Images can be an `https://` URL, an absolute local file path (read by the MCP server), or `mj:<jobId>#<index>` for an earlier result. Jobs wait up to 4 minutes by default and return the four image URLs (`https://cdn.midjourney.com/<jobId>/0_<index>.png`). Longer relaxed jobs return their status; poll them with `midjourney_job_status`.
 
 ### Midjourney Explore
+
+An image attached to a `midjourney_generate` prompt has a role, as on the site:
+
+| Role on midjourney.com | Parameter | What Midjourney does with it |
+| --- | --- | --- |
+| Edit with prompt | `editImages` (up to 4; `editImage` for one) | Changes or combines the images following the prompt's instructions, keeping their subjects (`--edit`, V8 and V9). The result takes the first image's aspect ratio unless the prompt has `--ar` |
+| Use for inspiration | `imagePrompts`, `imageWeight` (0–3, default 1) | Draws on their content, layout and colours for a new image (the old image prompts, `--iw`) |
+| Extract style | `styleReferences`, `styleWeight` (0–1000, default 100) | Takes their look, never their content (`--sref`, `--sw`). Images and numeric sref codes can be mixed |
+
+Several styles are blended. Each can be `{ "ref": "<image or code>", "percent": 80 }`, its slider in the site's Styles menu: 50 is the style as it is, 100 the strongest (ten times), 0 the weakest (a tenth); the percentages needn't add up to 100. They are sent the way the site writes them, `--sref <style>::<weight>`. The roles can be combined, and one image can be in more than one. Several edit images, percentages and the two weights need Browse Hack 0.29.0; with an older extension the tool says so before anything is sent.
 
 `midjourney_explore` reads Midjourney's Explore, what the community publishes, from a midjourney.com tab: a search with `query` (as in Explore's search box), else a feed (`top_month` by default; also `top`, `top_week`, `hot`, `new`, `random`, `for_you`, `videos`, `video_top`, `video_hot`, …), 50 jobs a page (`page`, `pages`, `limit`). Each result has the prompt rebuilt as a command (`--ar`, `--sref`, `--p`, `--v` …), its `srefs` and `personalize` codes, the maker, `url` (the full-size PNG, or a video's MP4), a 384 px `preview`, its `page` on midjourney.com and a `ref` (`mj:<jobId>#<index>`) that `midjourney_generate` takes in `imagePrompts` or `styleReferences`. `midjourney_explore_styles` finds style codes in the Styles tab, by words, by a code or from a feed (`styles_top` by default), with preview pictures. `midjourney_explore_download` saves results: with the media library, into `_INBOX/midjourney/references/<date>-<search>` (so `media ingest` files them as references) with a sidecar holding the prompt, maker, model and search; what the library has comes back as `alreadyHave` (`force: true` saves it anyway). Search, styles and every feed but Top month need the tab signed in to midjourney.com; signed out, Midjourney answers Top month whatever feed is asked for, and the result has a `note` saying so.
 
@@ -194,7 +204,7 @@ Images can be an `https://` URL, an absolute local file path (read by the MCP se
 
 ### Midjourney batches
 
-For more than a few prompts, `midjourney_batch_start` takes the whole list (`jobs`, or a `jobsFile` for long lists) and a `folder`, and returns at once. In the background it keeps `concurrency` jobs (default 6) in Midjourney, relaxed by default, polls them together, and saves each job's images to the folder as `<name>-<index>.png`. Each job has its own prompt and, like `midjourney_generate`, optional `imagePrompts`, `styleReferences`, `omniReferences` and `extraFlags`; a reference image used by many jobs is uploaded once.
+For more than a few prompts, `midjourney_batch_start` takes the whole list (`jobs`, or a `jobsFile` for long lists) and a `folder`, and returns at once. In the background it keeps `concurrency` jobs (default 6) in Midjourney, relaxed by default, polls them together, and saves each job's images to the folder as `<name>-<index>.png`. Each job has its own prompt and, like `midjourney_generate`, optional `editImages`, `imagePrompts`, `imageWeight`, `styleReferences` (with a `percent` each), `styleWeight`, `omniReferences` and `extraFlags`; a reference image used by many jobs is uploaded once.
 
 - Progress, saved and failed jobs, and recent errors: `midjourney_batch_status` (`waitMs` waits for the batch to finish). Every step is also in `<folder>/state.json` and `<folder>/run.log`.
 - If Chrome closes, the extension restarts or the computer sleeps, calls time out after a few minutes at most and are retried without counting against the job; jobs already in Midjourney are picked up again. On a Mac the batch keeps the computer awake while it runs.

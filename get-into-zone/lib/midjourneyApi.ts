@@ -1,8 +1,9 @@
 // Midjourney jobs through midjourney.com's own API: Editor jobs (outcrop and
-// repaint) and Create-tab jobs with image prompts, style / omni references or
-// an edit reference. Requests run inside a midjourney.com tab so the user's
-// session applies. Endpoints, headers and payloads mirror what the site's own
-// code sends (read from its bundle, Oct 2026).
+// repaint) and Create-tab jobs with attached images (edit, inspiration, style
+// and omni references; midjourneyPrompt.ts writes them into the prompt).
+// Requests run inside a midjourney.com tab so the user's session applies.
+// Endpoints, headers and payloads mirror what the site's own code sends (read
+// from its bundle, Oct 2026).
 //
 // An Editor upload is a PNG with transparency where Midjourney should paint.
 // Outcrop leaves the new margin empty. Repaint leaves holes where the user
@@ -10,13 +11,20 @@
 
 import { saveFetched } from "./blobDownload"
 import { downloadFile } from "./downloads"
+import {
+  dropFlag,
+  EDIT_VERSION,
+  generatePrompt,
+  hasFlag,
+  joinPrompt,
+  MAX_EDIT_IMAGES,
+  splitPrompt
+} from "./midjourneyPrompt"
 import { callOffscreen, withOffscreen } from "./pinterestVideoBackground"
 import { openTab } from "./tabs"
 
 const MJ_ORIGIN = "https://www.midjourney.com"
 const CDN = "https://cdn.midjourney.com"
-// Edit jobs run on the edit model; the site uses 8.2 unless 8.1 is asked for.
-const EDIT_VERSION = "8.2"
 const SUBMIT_GAP_MS = 3000
 const POLL_MS = 5000
 const FAILED = new Set(["error", "cancelled", "canceled"])
@@ -27,6 +35,9 @@ export type MjSource =
   | { base64: string; mimeType?: string }
   // A style code, only valid as a style reference.
   | { code: string }
+
+/** A style reference; percent is its slider in a mix of several styles (0 to 100, 50 when left out). */
+export type MjStyleSource = MjSource & { percent?: number }
 
 export type MjMode = "relaxed" | "fast" | "turbo"
 
@@ -358,29 +369,7 @@ async function submit(body: Record<string, unknown>) {
   }
 }
 
-// --- Prompt flags ------------------------------------------------------------
-
-const hasFlag = (flags: string, name: string) => new RegExp(`(^|\\s)--${name}(\\s|$)`).test(flags)
-
-// Drops a flag and its values, e.g. "--ar 16:9" or "--sref url1 url2".
-const dropFlag = (flags: string, name: string) =>
-  flags.replace(new RegExp(`(^|\\s)--${name}(?=\\s|$)((\\s+(?!--)\\S+)*)`, "g"), " ")
-
-const joinPrompt = (...parts: (string | undefined | false)[]) =>
-  parts
-    .filter(Boolean)
-    .join(" ")
-    .replace(/\s+/g, " ")
-    .trim()
-
-// The text before any "--" parameters, and those parameters merged into extraFlags.
-export function splitPrompt(prompt: unknown, extraFlags = "") {
-  const raw = typeof prompt === "string" ? prompt.trim() : ""
-  const at = raw.search(/(^|\s)--\w/)
-  const text = (at < 0 ? raw : raw.slice(0, at)).trim()
-  if (!text) throw new Error("A text prompt is required.")
-  return { text, flags: joinPrompt(at < 0 ? "" : raw.slice(at), extraFlags) }
-}
+export { splitPrompt }
 
 const jobOptions = (params: { mode?: MjMode; private?: boolean }) => ({
   f: {
@@ -531,9 +520,18 @@ export async function outcrop(params: OutcropParams): Promise<JobResult> {
 
 export interface GenerateParams {
   prompt: string
+  /** "Use for inspiration" images (image prompts). */
   imagePrompts?: MjSource[]
-  styleReferences?: MjSource[]
+  /** --iw, for the inspiration images. */
+  imageWeight?: number
+  /** "Extract style" images and style codes (--sref). */
+  styleReferences?: MjStyleSource[]
+  /** --sw, for the whole style mix. */
+  styleWeight?: number
   omniReferences?: MjSource[]
+  /** "Edit with prompt" images (--edit), up to four. */
+  editImages?: MjSource[]
+  /** One edit image: what Browse Hack MCP sent before 0.24.0, and still sends for a single image. */
   editImage?: MjSource
   mode?: MjMode
   private?: boolean
@@ -542,41 +540,63 @@ export interface GenerateParams {
   timeoutMs?: number
 }
 
+// The frame's aspect ratio for an image, as the site picks one for the first edit image.
+async function aspectRatioOf(blob: Blob) {
+  try {
+    const bitmap = await createImageBitmap(blob)
+    try {
+      return frameSize(`${bitmap.width}:${bitmap.height}`).ar
+    } finally {
+      bitmap.close()
+    }
+  } catch {
+    // Wider than 4:1, or not readable here: Midjourney picks the frame.
+    return undefined
+  }
+}
+
 /**
- * A Create-tab job. Image prompts guide the content, style references the
- * look (--sref), omni references a subject (--oref), and editImage restyles
- * that image (--edit, like dropping it in the prompt bar as an edit image).
+ * A Create-tab job with the images attached to it, in the roles of the site's
+ * Attachments and Styles menus: edit images are changed to the prompt's
+ * instructions (--edit), inspiration images guide content and composition,
+ * style references set the look (--sref, each with its share of a mix), and
+ * an omni reference puts a subject in the image (--oref, V7).
  */
 export async function generate(params: GenerateParams): Promise<JobResult> {
-  const { text, flags: allFlags } = splitPrompt(params.prompt, params.extraFlags)
+  const { text, flags } = splitPrompt(params.prompt, params.extraFlags)
+  const editSources = [...(params.editImages ?? []), ...(params.editImage ? [params.editImage] : [])]
+  if (editSources.length > MAX_EDIT_IMAGES) {
+    throw new Error(`Midjourney edits at most ${MAX_EDIT_IMAGES} images in one prompt, got ${editSources.length}.`)
+  }
+  const styleSources = params.styleReferences ?? []
   const uploadAll = (sources: MjSource[] = []) =>
     Promise.all(
       sources.map(async (s) => ("code" in s ? s.code : upload(await loadSource(s), false)))
     )
-  const [imagePrompts, styleRefs, omniRefs, editUrls] = await Promise.all([
+  const editBlobs = await Promise.all(editSources.map(loadSource))
+  const [imagePrompts, styleRefs, omniRefs, editUrls, editAr] = await Promise.all([
     uploadAll(params.imagePrompts),
-    uploadAll(params.styleReferences),
+    uploadAll(styleSources),
     uploadAll(params.omniReferences),
-    uploadAll(params.editImage ? [params.editImage] : [])
+    Promise.all(editBlobs.map((blob) => upload(blob, false))),
+    editBlobs.length && !hasFlag(flags, "ar") && !hasFlag(flags, "aspect") ? aspectRatioOf(editBlobs[0]) : undefined
   ])
   if (imagePrompts.some((url) => !url.startsWith("http"))) {
     throw new Error("Image prompts must be images, not style codes.")
   }
 
-  let flags = allFlags
-  if (styleRefs.length) flags = dropFlag(flags, "sref")
-  if (omniRefs.length) flags = dropFlag(flags, "oref")
-  if (editUrls.length) flags = dropFlag(flags, "edit")
   const isEdit = editUrls.length > 0
-  const prompt = joinPrompt(
-    ...imagePrompts,
+  const prompt = generatePrompt({
     text,
     flags,
-    styleRefs.length > 0 && `--sref ${styleRefs.join(" ")}`,
-    omniRefs.length > 0 && `--oref ${omniRefs.join(" ")}`,
-    isEdit && `--edit ${editUrls[0]}`,
-    isEdit && !hasFlag(flags, "v") && `--v ${EDIT_VERSION}`
-  )
+    imagePrompts,
+    imageWeight: params.imageWeight,
+    styles: styleRefs.map((ref, i) => ({ ref, percent: styleSources[i].percent })),
+    styleWeight: params.styleWeight,
+    omniRefs,
+    editUrls,
+    editAr: editAr || undefined
+  })
   const job = await submit({
     ...jobOptions(params),
     metadata: {

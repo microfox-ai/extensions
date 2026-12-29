@@ -7,6 +7,16 @@ last release; see `.github/workflows/release-browse-hack-mcp.yml`). They show
 on Browse Hack's page on MediaMake and in `get_status` / `update_browse_hack`
 after an update.
 
+## 0.24.0
+
+- `midjourney_generate` and `midjourney_batch_start` attach images in the roles midjourney.com has in its Attachments and Styles menus, with Browse Hack 0.29.0:
+  - `editImages` is "Edit with prompt": up to 4 images that Midjourney changes or combines following the prompt's instructions (it was one, `editImage`, which still works). The result takes the first image's aspect ratio unless the prompt has `--ar`, as on the site.
+  - `imagePrompts` is "Use for inspiration", now with `imageWeight` (`--iw`, 0 to 3).
+  - `styleReferences` is "Extract style". Several styles are blended, and each can carry a `percent` (`{ "ref": "<image or code>", "percent": 80 }`): its slider in the site's Styles menu, where 50 is the style as it is, 100 the strongest and 0 the weakest. It is sent as the site writes it, `--sref <style>::<weight>`. `styleWeight` (`--sw`, 0 to 1000) sets the strength of the whole mix.
+  - `omniReferences` is V7 only, as on the site: on V8 and V9 the subject goes in `editImages`. A prompt with both is refused before anything is sent.
+- Several edit images, style percentages and the two weights need Browse Hack 0.29.0. With an older extension the tools say so, instead of sending a prompt without them.
+- A batch's `jobsFile` takes the same fields; relative paths in `editImages` and in a style's `ref` are relative to the file.
+
 ## 0.23.1
 
 - The Chrome profile picked with `use_profile` is kept for the Claude session, not for one run of this server. The Claude app starts a new copy of the server when a session is resumed (the next day, or after the app restarts), and that copy asked which profile to use all over again, sometimes twice in a day. The pick is now saved under the session's id (`~/.mediamake/browse-hack-sessions.json`: profile ids and labels only, forgotten after 30 days) and used again by the next copy. If that profile isn't connected, tools wait for it and then ask, as before; they never switch to another profile by themselves. Where the app names no session (Claude Desktop's chat), nothing changes.

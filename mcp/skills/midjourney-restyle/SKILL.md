@@ -23,8 +23,8 @@ To make new images that only borrow an image's look, use `midjourney-style-refer
    - `mj:<jobId>#<index>` for one of the user's earlier Midjourney results
 
    If the user only pasted an image into the chat, ask for its file path or URL.
-2. **Write the prompt** describing the **result**: what's in the image plus the new style. Example: "a woman with a red umbrella crossing a rainy street, Studio Ghibli anime style, soft watercolor backgrounds". Naming the subject helps Midjourney keep it. Parameters go in `extraFlags`, for example `"--ar 3:4 --stylize 200"`. The edit model version is added for you (`--v 8.2` unless you pass `--v`).
-3. **Optionally add a style reference.** If the user has an image of the target style ("make my photo look like this painting"), pass it in `styleReferences` together with `editImage`.
+2. **Write the prompt** describing the **result**: what's in the image plus the new style. Example: "a woman with a red umbrella crossing a rainy street, Studio Ghibli anime style, soft watercolor backgrounds". Naming the subject helps Midjourney keep it. Instructions work too ("make it night", "put the knight on the horse"). Parameters go in `extraFlags`, for example `"--stylize 200"`. The result takes the image's own aspect ratio unless you pass `--ar`, and the edit model version is added for you (`--v 8.2` unless you pass `--v`).
+3. **Optionally add more images.** If the user has an image of the target style ("make my photo look like this painting"), pass it in `styleReferences` together with `editImage`. To combine up to 4 images in one result (a character and a place, two characters), pass them all in `editImages` instead and say in the prompt how they go together; the first one sets the aspect ratio.
 4. **Call `midjourney_generate`** with `prompt`, `editImage` and, if used, `styleReferences`. It waits up to 4 minutes by default and returns `jobId`, the final `prompt` sent and four `imageUrls`.
    - `mode` defaults to `relaxed`. Use `fast` if the user is in a hurry.
    - If `status` comes back `running` or `starting`, call `midjourney_job_status` with `wait: true`.

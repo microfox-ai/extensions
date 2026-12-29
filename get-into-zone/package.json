@@ -1,7 +1,7 @@
 {
   "name": "browse-hack",
   "displayName": "Browse Hack",
-  "version": "0.28.0",
+  "version": "0.29.0",
   "description": "Browser automations for Claude: Pinterest, YouTube, Instagram, Midjourney, Suno, Tripo, DistroKid, Reddit, Phrasly and Mediamake",
   "author": "subhakar",
   "scripts": {

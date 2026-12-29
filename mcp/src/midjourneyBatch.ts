@@ -13,17 +13,14 @@ import { spawn, type ChildProcess } from "node:child_process"
 import { createHash } from "node:crypto"
 import fs from "node:fs"
 import { homedir } from "node:os"
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
+import { basename, isAbsolute, join, relative, resolve } from "node:path"
 
 import type { Bridge } from "./bridge.js"
-import { toSource } from "./sources.js"
+import { imageParams, requireImageRoles, resolveImagePaths, type ImageInputs } from "./midjourneyImages.js"
 
-export interface BatchJobInput {
+export interface BatchJobInput extends ImageInputs {
   name: string
   prompt: string
-  imagePrompts?: string[]
-  styleReferences?: string[]
-  omniReferences?: string[]
   extraFlags?: string
 }
 
@@ -87,23 +84,13 @@ function resolveFolder(input: string) {
   return path
 }
 
-const isLocalRelative = (value: string) =>
-  !/^(https?:|file:|mj:|~\/)/i.test(value) && !isAbsolute(value) && !/^\d{3,}$/.test(value)
-
 /** Jobs from a JSON file: an array, or { jobs: [...] }. Relative image paths are relative to the file. */
 export function readJobsFile(file: string): BatchJobInput[] {
   const path = resolveFolder(file)
   const data = JSON.parse(fs.readFileSync(path, "utf8"))
   const jobs: BatchJobInput[] = Array.isArray(data) ? data : data?.jobs
   if (!Array.isArray(jobs)) throw new Error(`${path} must hold an array of jobs, or { "jobs": [...] }.`)
-  const fix = (refs?: string[]) =>
-    refs?.map((ref) => (typeof ref === "string" && isLocalRelative(ref) ? resolve(dirname(path), ref) : ref))
-  return jobs.map((job) => ({
-    ...job,
-    imagePrompts: fix(job.imagePrompts),
-    styleReferences: fix(job.styleReferences),
-    omniReferences: fix(job.omniReferences)
-  }))
+  return jobs.map((job) => resolveImagePaths(job, path))
 }
 
 class Batch {
@@ -331,11 +318,7 @@ class Batch {
           {
             prompt: job.prompt,
             extraFlags: [extraFlags, job.extraFlags].filter(Boolean).join(" ") || undefined,
-            imagePrompts: await Promise.all((job.imagePrompts ?? []).map((v) => toSource(v))),
-            styleReferences: await Promise.all(
-              (job.styleReferences ?? []).map((v) => toSource(v, { allowStyleCode: true }))
-            ),
-            omniReferences: await Promise.all((job.omniReferences ?? []).map((v) => toSource(v))),
+            ...(await imageParams(this.bridge, job)),
             mode: mode ?? "relaxed",
             private: stealth,
             wait: false
@@ -490,6 +473,8 @@ export async function startBatch(
         "(or call sign_in_to_mediamake), then start the batch again."
     )
   }
+  // Before anything is sent: an older extension would leave these out of every prompt.
+  await requireImageRoles(bridge, jobs)
   batch.merge(jobs, params, Boolean(params.retryFailed))
   batch.start()
   return {
