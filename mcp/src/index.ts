@@ -17,6 +17,7 @@ import { downloadMidjourneyImages, instagramDownload, startGoogleImagesBulk, sta
 import { saveGoogleAiAnswers } from "./googleAiAnswers.js"
 import { batchStatus, pauseBatch, startBatch } from "./midjourneyBatch.js"
 import { downloadExplore, exploreMidjourney, exploreMidjourneyStyles } from "./midjourneyExplore.js"
+import { imageParams, MAX_EDIT_IMAGES } from "./midjourneyImages.js"
 import {
   facebookDeleteComment,
   facebookEditComment,
@@ -94,6 +95,9 @@ const server = new McpServer(
       "(suno_list_generations); downloads are metered by Suno, so suno_download only the keepers, into MediaMake's library inbox. " +
       "Every tool needs the extension signed in to Mediamake; if a tool says it isn't, call sign_in_to_mediamake and tell the " +
       "user to sign in and click Allow in the window that opens. For more than a few Midjourney prompts, use midjourney_batch_start. " +
+      "An image given to midjourney_generate has a role, as in midjourney.com's Attachments and Styles menus: editImages (Edit with " +
+      "prompt: up to 4 images changed or combined to the prompt's instructions), imagePrompts (Use for inspiration) or styleReferences " +
+      "(Extract style, each with a percent when several are mixed); when the user doesn't say which, ask. " +
       "midjourney_repaint opens a brush tab so the user can erase part of an image by hand; tell them to paint and click Repaint, then call midjourney_repaint_status. " +
       "midjourney_explore searches and browses Midjourney's Explore (what the community publishes) with each image's prompt and style codes; " +
       "its refs work as imagePrompts or styleReferences in midjourney_generate, midjourney_explore_styles finds --sref codes, and " +
@@ -1119,34 +1123,109 @@ tool(
     })
   }
 )
+// The images attached to a prompt, by the role each has on midjourney.com (its Attachments and Styles menus).
+const styleReference = z.union([
+  z.string(),
+  z.object({
+    ref: z.string().describe("The image (URL, absolute file path or mj:<jobId>#<index>) or numeric sref code"),
+    percent: z
+      .number()
+      .min(0)
+      .max(100)
+      .optional()
+      .describe(
+        "This style's slider in a mix of several styles, as the site shows it: 50 is the style as it is (the default), " +
+          "100 the strongest (ten times), 0 the weakest (a tenth). Not a share: the percentages needn't add up to 100"
+      )
+  })
+])
+const imageRoles = {
+  editImages: z
+    .array(z.string())
+    .max(MAX_EDIT_IMAGES)
+    .optional()
+    .describe(
+      `"Edit with prompt": up to ${MAX_EDIT_IMAGES} images (URLs, absolute file paths or mj:<jobId>#<index>) that Midjourney changes or ` +
+        "combines following the prompt's instructions (--edit). Their subjects and characters are kept. The result takes " +
+        "the first image's aspect ratio unless the prompt has --ar"
+    ),
+  imagePrompts: z
+    .array(z.string())
+    .max(5)
+    .optional()
+    .describe(
+      '"Use for inspiration" (the old image prompts): images whose content, layout and colours guide a new image. ' +
+        "URLs, absolute file paths or mj:<jobId>#<index>"
+    ),
+  imageWeight: z
+    .number()
+    .min(0)
+    .max(3)
+    .optional()
+    .describe("How much the inspiration images count against the words (--iw): 0 to 3, default 1 (0 to 2 on Niji)"),
+  styleReferences: z
+    .array(styleReference)
+    .max(5)
+    .optional()
+    .describe(
+      '"Extract style" (--sref): images or numeric sref codes whose look to use, never their content. Several are blended; ' +
+        'give each a percent to make it count more or less in the mix, e.g. [{"ref": "/a.png", "percent": 80}, {"ref": "/b.png", "percent": 30}]'
+    ),
+  styleWeight: z
+    .number()
+    .min(0)
+    .max(1000)
+    .optional()
+    .describe("How strongly the styles, all together, shape the result (--sw): 0 to 1000, default 100"),
+  omniReferences: z
+    .array(z.string())
+    .max(1)
+    .optional()
+    .describe("A subject or character to put in the image (--oref). V7 only: on V8 and V9 pass it in editImages")
+}
+
 tool(
   "midjourney_generate",
-  "Creates images on Midjourney's Create page, optionally from your images: imagePrompts guide content and composition, " +
-    "styleReferences copy a look (--sref), omniReferences put a subject or character in the image (--oref), and editImage " +
-    "redraws that image to the prompt, e.g. in a different style (--edit). Returns 4 images.",
+  "Creates images on Midjourney's Create page, optionally from your images. Each image has a role, as in the site's " +
+    "Attachments and Styles menus: editImages are edited or combined to the prompt's instructions (Edit with prompt, " +
+    "up to 4, V8 and V9), imagePrompts guide content and composition (Use for inspiration), and styleReferences set the " +
+    "look (Extract style, --sref), each with a percent when several are mixed. The same image can be in more than one " +
+    "role, and the roles can be combined. Returns 4 images.",
   {
-    prompt: z.string().min(1).describe("Text prompt. Parameters can go here or in extraFlags"),
-    imagePrompts: z.array(image("Image prompt")).max(5).optional(),
-    styleReferences: z
-      .array(image("Style reference").or(z.string()))
-      .max(5)
-      .optional()
-      .describe("Images (or numeric sref codes) whose style to use"),
-    omniReferences: z.array(image("Omni reference")).max(1).optional(),
-    editImage: image("Image to restyle or edit").optional(),
+    prompt: z
+      .string()
+      .min(1)
+      .describe(
+        "Text prompt. With editImages, instructions work (\"make the knight ride the horse\"); otherwise describe the " +
+          "image you want. Parameters can go here or in extraFlags"
+      ),
+    ...imageRoles,
+    editImage: z.string().optional().describe("One image to edit: the same as editImages with one image"),
     ...jobParams
   },
   "midjourney.generate",
   {
     timeoutMs: jobTimeout,
-    prepare: async ({ imagePrompts, styleReferences, omniReferences, editImage, ...p }) => ({
+    prepare: async ({
+      imagePrompts,
+      imageWeight,
+      styleReferences,
+      styleWeight,
+      omniReferences,
+      editImages,
+      editImage,
+      ...p
+    }) => ({
       ...withWait(p),
-      imagePrompts: await Promise.all((imagePrompts ?? []).map((v: string) => toSource(v))),
-      styleReferences: await Promise.all(
-        (styleReferences ?? []).map((v: string) => toSource(v, { allowStyleCode: true }))
-      ),
-      omniReferences: await Promise.all((omniReferences ?? []).map((v: string) => toSource(v))),
-      editImage: editImage ? await toSource(editImage) : undefined
+      ...(await imageParams(bridge, {
+        imagePrompts,
+        imageWeight,
+        styleReferences,
+        styleWeight,
+        omniReferences,
+        editImages,
+        editImage
+      }))
     })
   }
 )
@@ -1863,9 +1942,7 @@ const batchFolder = z
 const batchJob = z.object({
   name: z.string().describe('Unique; images are saved as <name>-<index>.png, e.g. "pin-001-a"'),
   prompt: z.string().min(1),
-  imagePrompts: z.array(z.string()).max(5).optional().describe("Image URLs, absolute file paths or mj:<jobId>#<index>"),
-  styleReferences: z.array(z.string()).max(5).optional().describe("Images or sref codes (--sref)"),
-  omniReferences: z.array(z.string()).max(1).optional().describe("A subject image (--oref)"),
+  ...imageRoles,
   extraFlags: z.string().optional().describe('Parameters for this job only, e.g. "--ar 2:3"')
 })
 

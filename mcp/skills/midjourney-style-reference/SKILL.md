@@ -24,18 +24,18 @@ To change the user's image itself (same picture, new style), use the `midjourney
 
    If the user only pasted an image into the chat, ask for its file path or URL.
 2. **Sort them by role** (every list is optional):
-   - `styleReferences`: up to 5 images whose **look** to copy. Numeric sref codes such as `"2147483647"` work here too.
-   - `imagePrompts`: up to 5 images whose **content or composition** to draw on.
-   - `omniReferences`: 1 image of a **subject or character** to put in the new image. This needs a model that supports `--oref` (V7), so add `--v 7` in `extraFlags` if the user's default model rejects it.
+   - `styleReferences`: up to 5 images whose **look** to copy ("Extract style" on the site). Numeric sref codes such as `"2147483647"` work here too. Several are blended. To make one count more or less in the mix, give it a `percent`: `{ "ref": "<image or code>", "percent": 80 }`. It is that style's slider in the site's Styles menu: 50 is the style as it is, 100 the strongest, 0 the weakest. The percentages needn't add up to 100, and one style alone takes none.
+   - `imagePrompts`: up to 5 images whose **content or composition** to draw on ("Use for inspiration").
+   - `editImages`: up to 4 images whose **subject or character** must be kept in the new image ("Edit with prompt", V8 and V9). On V7 only, `omniReferences` takes 1 such image instead (add `--v 7` in `extraFlags`); a prompt can't have both.
 3. **Write the prompt** about the **content** of the new image, for example "a lighthouse on a cliff during a storm". Leave the style words out and let the reference carry them. Parameters go in `extraFlags` or at the end of the prompt:
-   - `--sw 0..1000` sets style strength (default 100). Use higher values when the user wants it "more like the reference".
-   - `--iw` sets image-prompt weight.
+   - `styleWeight` (0 to 1000, default 100) sets how strongly the styles, all together, shape the result. Use higher values when the user wants it "more like the reference".
+   - `imageWeight` (0 to 3, default 1) sets how much the `imagePrompts` count against the words.
    - `--ar 16:9` for the shape. `--stylize`, `--raw` and `--v` are kept as written.
 4. **Call `midjourney_generate`** with `prompt` and the lists. It waits up to 4 minutes by default and returns `jobId`, the final `prompt` sent and four `imageUrls`.
    - `mode` defaults to `relaxed`. Use `fast` if the user is in a hurry.
    - If `status` comes back `running` or `starting`, call `midjourney_job_status` with `wait: true`.
 5. **Show the results.** Give the user the four image URLs. To save them, call `midjourney_download_images` with the `jobId`.
-6. **Iterate.** Adjust `--sw`, the prompt or the references. To use a result as the next style reference, pass `mj:<jobId>#<index>`.
+6. **Iterate.** Adjust `styleWeight`, a style's `percent`, the prompt or the references. To use a result as the next style reference, pass `mj:<jobId>#<index>`.
 
 ## Example
 
